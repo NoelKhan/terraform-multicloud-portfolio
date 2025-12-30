@@ -1,0 +1,97 @@
+---
+# Common role: Base configuration for all servers
+
+- name: Set timezone
+  timezone:
+    name: "{{ timezone | default('UTC') }}"
+
+- name: Configure hostname
+  hostname:
+    name: "{{ inventory_hostname }}"
+
+- name: Update /etc/hosts
+  lineinfile:
+    path: /etc/hosts
+    regexp: "^127.0.1.1"
+    line: "127.0.1.1 {{ inventory_hostname }}"
+    state: present
+
+- name: Install essential packages
+  apt:
+    name:
+      - vim
+      - curl
+      - wget
+      - git
+      - htop
+      - iotop
+      - net-tools
+      - dnsutils
+      - jq
+      - tree
+      - unzip
+      - ca-certificates
+      - gnupg
+      - lsb-release
+      - software-properties-common
+    state: present
+    update_cache: true
+
+- name: Configure system limits
+  pam_limits:
+    domain: "*"
+    limit_type: "{{ item.type }}"
+    limit_item: "{{ item.item }}"
+    value: "{{ item.value }}"
+  loop:
+    - { type: soft, item: nofile, value: 65535 }
+    - { type: hard, item: nofile, value: 65535 }
+    - { type: soft, item: nproc, value: 65535 }
+    - { type: hard, item: nproc, value: 65535 }
+
+- name: Configure sysctl for performance
+  sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_set: true
+    state: present
+    reload: true
+  loop:
+    - { name: net.core.somaxconn, value: 65535 }
+    - { name: net.core.netdev_max_backlog, value: 65535 }
+    - { name: net.ipv4.tcp_max_syn_backlog, value: 65535 }
+    - { name: net.ipv4.ip_local_port_range, value: "1024 65535" }
+    - { name: net.ipv4.tcp_tw_reuse, value: 1 }
+    - { name: net.ipv4.tcp_fin_timeout, value: 30 }
+    - { name: vm.swappiness, value: 10 }
+    - { name: vm.dirty_ratio, value: 60 }
+    - { name: vm.dirty_background_ratio, value: 2 }
+
+- name: Create application user
+  user:
+    name: "{{ app_user | default('app') }}"
+    shell: /bin/bash
+    groups:
+      - docker
+    append: true
+    create_home: true
+  when: create_app_user | default(true)
+
+- name: Create application directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ app_user | default('app') }}"
+    group: "{{ app_user | default('app') }}"
+    mode: "0755"
+  loop:
+    - /opt/app
+    - /opt/app/logs
+    - /opt/app/data
+    - /opt/app/config
+
+- name: Configure logrotate for application logs
+  template:
+    src: logrotate.conf.j2
+    dest: /etc/logrotate.d/app
+    mode: "0644"

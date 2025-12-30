@@ -1,0 +1,55 @@
+---
+# Ansible Playbook: Server Configuration
+# Production-ready server hardening and configuration
+
+- name: Configure production servers
+  hosts: all
+  become: yes
+  gather_facts: yes
+  vars_files:
+    - vars/common.yml
+    - "vars/{{ env }}.yml"
+
+  pre_tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      when: ansible_os_family == "Debian"
+
+    - name: Upgrade all packages
+      apt:
+        upgrade: dist
+      when: ansible_os_family == "Debian"
+
+  roles:
+    - role: common
+      tags: [common]
+    - role: security
+      tags: [security]
+    - role: docker
+      tags: [docker]
+      when: install_docker | default(true)
+    - role: monitoring
+      tags: [monitoring]
+      when: install_monitoring | default(true)
+
+  post_tasks:
+    - name: Restart services
+      systemd:
+        name: "{{ item }}"
+        state: restarted
+        daemon_reload: yes
+      loop: "{{ services_to_restart | default([]) }}"
+      when: services_to_restart is defined
+
+    - name: Verify server health
+      uri:
+        url: "http://localhost:{{ health_check_port | default(8080) }}/health"
+        method: GET
+        status_code: 200
+      register: health_check
+      retries: 5
+      delay: 10
+      until: health_check.status == 200
+      when: verify_health | default(false)

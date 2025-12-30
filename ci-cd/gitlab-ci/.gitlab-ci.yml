@@ -1,0 +1,236 @@
+# GitLab CI/CD: Multi-Cloud Terraform Pipeline
+# Production-ready pipeline with SAST and multi-environment support
+
+stages:
+  - validate
+  - security
+  - plan
+  - apply
+  - cleanup
+
+variables:
+  TF_VERSION: "1.6.0"
+  TF_ROOT: ${CI_PROJECT_DIR}
+  TF_STATE_NAME: default
+  # Cache settings
+  CACHE_KEY: "${CI_COMMIT_REF_SLUG}"
+
+default:
+  image:
+    name: hashicorp/terraform:$TF_VERSION
+    entrypoint: [""]
+  before_script:
+    - cd ${TF_ROOT}
+
+cache:
+  key: ${CACHE_KEY}
+  paths:
+    - ${TF_ROOT}/.terraform
+
+# ============================================================================
+# Templates
+# ============================================================================
+.terraform_init: &terraform_init
+  - terraform init
+    -backend-config="bucket=${TF_STATE_BUCKET}"
+    -backend-config="key=${TF_STATE_KEY}"
+    -backend-config="region=${AWS_REGION}"
+
+# ============================================================================
+# Validate Stage
+# ============================================================================
+fmt:
+  stage: validate
+  script:
+    - terraform fmt -check -recursive -diff
+  rules:
+    - if: $CI_MERGE_REQUEST_IID
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+validate:
+  stage: validate
+  script:
+    - |
+      for dir in modules/*/; do
+        if [ -d "$dir" ]; then
+          echo "Validating $dir"
+          cd "$dir"
+          terraform init -backend=false
+          terraform validate
+          cd ${TF_ROOT}
+        fi
+      done
+  rules:
+    - if: $CI_MERGE_REQUEST_IID
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# ============================================================================
+# Security Stage
+# ============================================================================
+tfsec:
+  stage: security
+  image:
+    name: aquasec/tfsec-ci:latest
+    entrypoint: [""]
+  script:
+    - tfsec . --format json --out tfsec-report.json || true
+  artifacts:
+    reports:
+      sast: tfsec-report.json
+    paths:
+      - tfsec-report.json
+    expire_in: 1 week
+  rules:
+    - if: $CI_MERGE_REQUEST_IID
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  allow_failure: true
+
+checkov:
+  stage: security
+  image:
+    name: bridgecrew/checkov:latest
+    entrypoint: [""]
+  script:
+    - checkov -d . --framework terraform --output junitxml --output-file-path checkov-report.xml || true
+  artifacts:
+    reports:
+      junit: checkov-report.xml
+    expire_in: 1 week
+  rules:
+    - if: $CI_MERGE_REQUEST_IID
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  allow_failure: true
+
+# ============================================================================
+# Plan Stage
+# ============================================================================
+.plan_template:
+  stage: plan
+  script:
+    - cd environments/${CLOUD}/${ENVIRONMENT}
+    - *terraform_init
+    - terraform plan -out=tfplan
+    - terraform show -json tfplan > plan.json
+  artifacts:
+    paths:
+      - environments/${CLOUD}/${ENVIRONMENT}/tfplan
+      - environments/${CLOUD}/${ENVIRONMENT}/plan.json
+    expire_in: 1 day
+  rules:
+    - if: $CI_MERGE_REQUEST_IID
+
+plan:dev:aws:
+  extends: .plan_template
+  variables:
+    CLOUD: aws
+    ENVIRONMENT: dev
+    TF_STATE_KEY: "dev/terraform.tfstate"
+  environment:
+    name: dev
+    action: prepare
+
+plan:staging:aws:
+  extends: .plan_template
+  variables:
+    CLOUD: aws
+    ENVIRONMENT: staging
+    TF_STATE_KEY: "staging/terraform.tfstate"
+  environment:
+    name: staging
+    action: prepare
+
+plan:prod:aws:
+  extends: .plan_template
+  variables:
+    CLOUD: aws
+    ENVIRONMENT: prod
+    TF_STATE_KEY: "prod/terraform.tfstate"
+  environment:
+    name: production
+    action: prepare
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+
+# ============================================================================
+# Apply Stage
+# ============================================================================
+.apply_template:
+  stage: apply
+  script:
+    - cd environments/${CLOUD}/${ENVIRONMENT}
+    - *terraform_init
+    - terraform apply -auto-approve tfplan
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  dependencies: []
+
+apply:dev:aws:
+  extends: .apply_template
+  variables:
+    CLOUD: aws
+    ENVIRONMENT: dev
+    TF_STATE_KEY: "dev/terraform.tfstate"
+  environment:
+    name: dev
+    action: start
+  needs:
+    - job: plan:dev:aws
+      optional: true
+
+apply:staging:aws:
+  extends: .apply_template
+  variables:
+    CLOUD: aws
+    ENVIRONMENT: staging
+    TF_STATE_KEY: "staging/terraform.tfstate"
+  environment:
+    name: staging
+    action: start
+  needs:
+    - job: plan:staging:aws
+      optional: true
+    - job: apply:dev:aws
+
+apply:prod:aws:
+  extends: .apply_template
+  variables:
+    CLOUD: aws
+    ENVIRONMENT: prod
+    TF_STATE_KEY: "prod/terraform.tfstate"
+  environment:
+    name: production
+    action: start
+  needs:
+    - job: plan:prod:aws
+      optional: true
+    - job: apply:staging:aws
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: false
+
+# ============================================================================
+# Cleanup Stage
+# ============================================================================
+.destroy_template:
+  stage: cleanup
+  script:
+    - cd environments/${CLOUD}/${ENVIRONMENT}
+    - *terraform_init
+    - terraform destroy -auto-approve
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  allow_failure: true
+
+destroy:dev:aws:
+  extends: .destroy_template
+  variables:
+    CLOUD: aws
+    ENVIRONMENT: dev
+    TF_STATE_KEY: "dev/terraform.tfstate"
+  environment:
+    name: dev
+    action: stop
