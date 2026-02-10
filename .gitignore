@@ -1,0 +1,73 @@
+# Terraform & Multi-Cloud specific
+
+# Terraform
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+*.tfvars
+!terraform.tfvars.example
+
+# Terraform plan
+*.tfplan
+
+# Crash logs
+crash.log
+crash.*.log
+
+# Override files
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# CLI configuration
+.terraformrc
+terraform.rc
+
+# Ansible
+*.retry
+.vault_pass
+
+# Packer
+packer_cache/
+*.box
+
+# Cloud credentials
+credentials/
+*.pem
+*.key
+*.crt
+secrets/
+
+# Docker
+.dockerignore
+
+# Kubernetes
+kubeconfig
+kubeconfig.*
+secrets/*.yaml
+
+# Python
+__pycache__/
+*.pyc
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+
+# Environment
+.env
+.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# CI/CD
+.gitlab-ci-local/

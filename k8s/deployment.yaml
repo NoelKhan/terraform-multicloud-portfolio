@@ -1,27 +1,95 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: terraform-multicloud-sa
+  namespace: default
+  labels:
+    app: terraform-multicloud
+    component: automation
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: app-deployment
   namespace: default
+  labels:
+    app: terraform-multicloud
+    environment: production
+    owner: platform-team
+    security-tier: high
 spec:
   replicas: 3
   selector:
     matchLabels:
-      app: project
+      app: terraform-multicloud
   template:
     metadata:
       labels:
-        app: project
+        app: terraform-multicloud
+        version: v1.0.0
+        security-tier: high
+      annotations:
+        container.apparmor.security.beta.kubernetes.io/app: runtime/default
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
     spec:
+      serviceAccountName: terraform-multicloud-sa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: app
-        image: app:latest
-        imagePullPolicy: Never
+        image: app:v1.0.0
+        imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
+          name: http
+          protocol: TCP
         env:
         - name: NODE_ENV
           value: "production"
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          capabilities:
+            drop:
+            - ALL
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+            scheme: HTTP
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          successThreshold: 1
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8080
+            scheme: HTTP
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          successThreshold: 1
+          failureThreshold: 3
+        startupProbe:
+          httpGet:
+            path: /startup
+            port: 8080
+            scheme: HTTP
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 3
+          successThreshold: 1
+          failureThreshold: 30
         resources:
           requests:
             memory: "256Mi"
@@ -29,15 +97,27 @@ spec:
           limits:
             memory: "512Mi"
             cpu: "500m"
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: cache
+          mountPath: /app/cache
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: cache
+        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: app-service
+  labels:
+    app: terraform-multicloud
 spec:
   type: LoadBalancer
   selector:
-    app: project
+    app: terraform-multicloud
   ports:
   - protocol: TCP
     port: 80
