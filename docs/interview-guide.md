@@ -9,6 +9,7 @@ This guide prepares you to demonstrate expertise in cloud infrastructure, Terraf
 ### 1. Terraform Deep Dive
 
 #### State Management
+
 - **Remote backends**: S3, Azure Blob, GCS with locking
 - **State operations**: `terraform state mv`, `rm`, `import`, `pull`, `push`
 - **Workspaces vs. directories**: When to use each approach
@@ -27,6 +28,7 @@ terraform {
 ```
 
 #### Module Design Patterns
+
 - **Composition over inheritance**: Small, focused modules
 - **Versioning strategy**: Semantic versioning for modules
 - **Input validation**: Using `validation` blocks
@@ -44,6 +46,7 @@ variable "environment" {
 ```
 
 #### Advanced Terraform Features
+
 - **`for_each` vs `count`**: Use `for_each` for maps, `count` for simple duplication
 - **Dynamic blocks**: Generate repeated nested blocks
 - **`locals`**: Compute values once, reference many times
@@ -65,6 +68,7 @@ dynamic "ingress" {
 ### 2. AWS Architecture
 
 #### Networking Best Practices
+
 - **VPC design**: Multi-AZ, public/private subnets, NAT gateways
 - **VPC endpoints**: Reduce data transfer costs, improve security
 - **Transit Gateway**: Hub-and-spoke for multi-VPC
@@ -75,6 +79,7 @@ Key interview points:
 3. VPC peering vs Transit Gateway decision criteria
 
 #### Container Orchestration (EKS)
+
 - **Managed node groups**: Easier lifecycle management
 - **Fargate profiles**: Serverless container compute
 - **IRSA (IAM Roles for Service Accounts)**: Fine-grained pod permissions
@@ -103,6 +108,7 @@ resource "aws_iam_role" "app" {
 ```
 
 #### Database Considerations
+
 - **RDS Multi-AZ**: Synchronous replication, automatic failover
 - **Read replicas**: Scale read traffic, cross-region DR
 - **Aurora**: Higher performance, auto-scaling storage
@@ -110,11 +116,13 @@ resource "aws_iam_role" "app" {
 ### 3. Azure Architecture
 
 #### Networking
+
 - **Virtual Networks**: Address space planning, peering
 - **Network Security Groups**: Stateful, priority-based rules
 - **Azure Firewall**: Central network security
 
 #### AKS Specifics
+
 - **Azure CNI vs kubenet**: CNI for production (pod IPs in VNet)
 - **AAD integration**: Kubernetes RBAC with Azure AD
 - **Node pools**: System vs user pools, different VM sizes
@@ -133,11 +141,13 @@ resource "azurerm_kubernetes_cluster" "main" {
 ### 4. GCP Architecture
 
 #### Networking
+
 - **Shared VPC**: Centralized network management
 - **Cloud NAT**: Managed NAT for private instances
 - **Private Google Access**: Access Google APIs without public IPs
 
 #### GKE Features
+
 - **Workload Identity**: Map K8s service accounts to GCP IAM
 - **Binary Authorization**: Enforce deployment policies
 - **GKE Autopilot**: Fully managed Kubernetes
@@ -164,6 +174,7 @@ resource "google_service_account_iam_binding" "workload_identity" {
 ### Terraform Questions
 
 **Q: How do you handle secrets in Terraform?**
+
 A: Multiple approaches:
 1. Environment variables (`TF_VAR_*`)
 2. Encrypted `.tfvars` files (git-crypt, SOPS)
@@ -172,13 +183,16 @@ A: Multiple approaches:
 5. Never commit secrets to state - use `-target` carefully
 
 **Q: Explain Terraform dependency management**
+
 A:
+
 - Implicit: Resource references create dependencies
 - Explicit: `depends_on` for hidden dependencies
 - Module dependencies: Outputs create inter-module dependencies
 - `terraform graph` visualizes the dependency tree
 
 **Q: How do you manage environments (dev/staging/prod)?**
+
 A: Several patterns:
 1. **Workspaces**: Same code, different state files (simpler)
 2. **Directory structure**: Separate directories per environment (more control)
@@ -187,7 +201,9 @@ A: Several patterns:
 ### Architecture Questions
 
 **Q: Design a multi-region disaster recovery setup**
+
 A:
+
 ```
 Primary Region (us-east-1)          DR Region (us-west-2)
 ├── VPC                             ├── VPC
@@ -198,12 +214,14 @@ Primary Region (us-east-1)          DR Region (us-west-2)
 ```
 
 Key points:
+
 - DNS-based failover with health checks
 - Cross-region replication for databases and storage
 - IaC ensures identical infrastructure
 - Regular DR drills
 
 **Q: How do you handle database migrations with zero downtime?**
+
 A:
 1. Expand-contract pattern for schema changes
 2. Read replicas for traffic during migration
@@ -214,7 +232,9 @@ A:
 ### Operations Questions
 
 **Q: Describe your CI/CD pipeline for infrastructure**
+
 A:
+
 ```yaml
 stages:
   - lint:        # terraform fmt, tflint, checkov
@@ -226,13 +246,16 @@ stages:
 ```
 
 Key practices:
+
 - Plan artifacts ensure apply matches reviewed plan
 - Separate service account per environment
 - State locking prevents concurrent modifications
 - Automated rollback on failure
 
 **Q: How do you monitor infrastructure changes?**
+
 A:
+
 - **Drift detection**: Scheduled `terraform plan` in CI
 - **State file versioning**: S3 versioning for rollback
 - **Change logs**: Git history + PR descriptions
@@ -244,6 +267,7 @@ A:
 ### Scenario 1: Migrate VMs to Kubernetes
 
 **Steps:**
+
 1. Containerize applications (Dockerfile best practices)
 2. Create Kubernetes manifests (Deployment, Service, ConfigMap)
 3. Set up Helm charts for environment-specific values
@@ -255,6 +279,7 @@ A:
 ### Scenario 2: Implement GitOps
 
 **Architecture:**
+
 ```
 Git Repository
     │
@@ -284,6 +309,7 @@ Git Repository
 - RBAC
 
 **Implementation:**
+
 ```hcl
 # Per-tenant namespace with quotas
 resource "kubernetes_namespace" "tenant" {
@@ -318,6 +344,7 @@ resource "kubernetes_resource_quota" "tenant" {
 ## Best Practices Summary
 
 ### Security
+
 - [ ] Use least privilege IAM policies
 - [ ] Enable encryption at rest and in transit
 - [ ] Implement network segmentation
@@ -325,6 +352,7 @@ resource "kubernetes_resource_quota" "tenant" {
 - [ ] Rotate credentials automatically
 
 ### Reliability
+
 - [ ] Multi-AZ deployments
 - [ ] Health checks and auto-healing
 - [ ] Backup and disaster recovery
@@ -332,6 +360,7 @@ resource "kubernetes_resource_quota" "tenant" {
 - [ ] Runbooks for common issues
 
 ### Cost Optimization
+
 - [ ] Right-size resources
 - [ ] Use spot/preemptible instances where possible
 - [ ] Implement auto-scaling
@@ -339,6 +368,7 @@ resource "kubernetes_resource_quota" "tenant" {
 - [ ] Regular cost reviews
 
 ### Operations
+
 - [ ] Infrastructure as Code (100%)
 - [ ] GitOps workflow
 - [ ] Comprehensive monitoring
@@ -358,7 +388,9 @@ resource "kubernetes_resource_quota" "tenant" {
 ## Sample Whiteboard Problems
 
 ### Problem 1: Design a CI/CD Pipeline
+
 Draw a complete pipeline from code commit to production deployment, including:
+
 - Build stage
 - Testing (unit, integration, security)
 - Artifact storage
@@ -366,14 +398,18 @@ Draw a complete pipeline from code commit to production deployment, including:
 - Rollback strategy
 
 ### Problem 2: Kubernetes Network Architecture
+
 Design network connectivity for a microservices application:
+
 - Service mesh considerations
 - Ingress configuration
 - Network policies
 - External service connectivity
 
 ### Problem 3: Multi-Cloud Strategy
+
 Design a workload distribution across AWS, Azure, and GCP:
+
 - When to use each cloud
 - Data synchronization
 - Identity federation
@@ -382,12 +418,14 @@ Design a workload distribution across AWS, Azure, and GCP:
 ## Resources
 
 ### Documentation
+
 - [Terraform Documentation](https://developer.hashicorp.com/terraform/docs)
 - [AWS Well-Architected Framework](https://aws.amazon.com/architecture/well-architected/)
 - [Azure Architecture Center](https://docs.microsoft.com/azure/architecture/)
 - [Google Cloud Architecture Framework](https://cloud.google.com/architecture/framework)
 
 ### Certifications (Recommended Order)
+
 1. HashiCorp Terraform Associate
 2. AWS Solutions Architect Professional
 3. CKA (Certified Kubernetes Administrator)
@@ -395,6 +433,7 @@ Design a workload distribution across AWS, Azure, and GCP:
 5. Google Cloud Professional Cloud Architect
 
 ### Practice
+
 - Regularly deploy this portfolio infrastructure
 - Contribute to open-source Terraform modules
 - Write blog posts about infrastructure challenges

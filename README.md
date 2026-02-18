@@ -50,6 +50,7 @@ terraform-multicloud-portfolio/
 ## 🎯 Key Features Demonstrated
 
 ### Terraform Expertise
+
 - **State Management**: Remote state with S3/Azure Blob/GCS backends
 - **Workspaces**: Multi-environment management
 - **Modules**: Reusable, versioned infrastructure components
@@ -62,11 +63,13 @@ terraform-multicloud-portfolio/
 - **Meta-Arguments**: count, for_each, depends_on, lifecycle
 
 ### Multi-Cloud Architecture
+
 - **AWS**: VPC, EKS, EC2, RDS, S3, Lambda, CloudFront, Route53
 - **Azure**: VNet, AKS, VMs, SQL, Storage, Functions, CDN
 - **GCP**: VPC, GKE, Compute Engine, Cloud SQL, GCS, Cloud Run
 
 ### Kubernetes & Container Orchestration
+
 - **EKS/AKS/GKE**: Managed Kubernetes across clouds
 - **Helm Charts**: Package management and templating
 - **Kustomize**: Environment-specific overlays
@@ -74,6 +77,7 @@ terraform-multicloud-portfolio/
 - **GitOps**: ArgoCD, Flux deployment patterns
 
 ### DevOps Integration
+
 - **Ansible**: Configuration management integration
 - **Packer**: Machine image building
 - **CI/CD**: GitHub Actions, GitLab CI, Jenkins
@@ -113,36 +117,42 @@ terraform apply -var-file="../../environments/prod/terraform.tfvars"
 ## 📚 Interview Topics Covered
 
 ### 1. Terraform Fundamentals
+
 - State management strategies
 - Module design patterns
 - Provider versioning
 - Resource dependencies
 
 ### 2. AWS Deep Dive
+
 - VPC design with public/private subnets
 - EKS with managed node groups
 - RDS Multi-AZ deployments
 - S3 with encryption and lifecycle policies
 
 ### 3. Azure Deep Dive
+
 - Hub-spoke network topology
 - AKS with Azure CNI
 - Azure SQL with failover groups
 - Storage with geo-redundancy
 
 ### 4. GCP Deep Dive
+
 - Shared VPC architecture
 - GKE Autopilot and Standard modes
 - Cloud SQL with read replicas
 - Cloud Storage with CDN integration
 
 ### 5. Kubernetes Administration
+
 - Cluster provisioning and upgrades
 - RBAC and security policies
 - Ingress and load balancing
 - Autoscaling (HPA, VPA, Cluster Autoscaler)
 
 ### 6. CI/CD Best Practices
+
 - GitOps workflows
 - Infrastructure testing
 - Blue-green deployments

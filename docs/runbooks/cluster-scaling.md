@@ -59,6 +59,7 @@ kubectl patch hpa <name> -n <namespace> --patch '{"spec":{"minReplicas":5,"maxRe
 #### AWS EKS
 
 **Manual Scaling:**
+
 ```bash
 # Update ASG desired capacity
 aws autoscaling set-desired-capacity \
@@ -75,6 +76,7 @@ eksctl scale nodegroup \
 ```
 
 **Terraform Scaling:**
+
 ```hcl
 # modules/aws/eks/variables.tf
 variable "node_groups" {
@@ -97,6 +99,7 @@ terraform apply
 #### Azure AKS
 
 **Manual Scaling:**
+
 ```bash
 # Scale node pool
 az aks nodepool scale \
@@ -117,6 +120,7 @@ az aks update \
 #### Google GKE
 
 **Manual Scaling:**
+
 ```bash
 # Resize node pool
 gcloud container clusters resize <cluster-name> \
@@ -138,6 +142,7 @@ gcloud container clusters update <cluster-name> \
 #### Add New Node Pool with Larger Instances
 
 **AWS EKS:**
+
 ```bash
 eksctl create nodegroup \
   --cluster=<cluster-name> \
@@ -148,6 +153,7 @@ eksctl create nodegroup \
 ```
 
 **Azure AKS:**
+
 ```bash
 az aks nodepool add \
   --resource-group <rg-name> \
@@ -158,6 +164,7 @@ az aks nodepool add \
 ```
 
 **GKE:**
+
 ```bash
 gcloud container node-pools create <new-pool-name> \
   --cluster=<cluster-name> \

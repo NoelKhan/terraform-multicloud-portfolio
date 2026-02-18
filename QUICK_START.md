@@ -38,6 +38,7 @@ terraform init
 ## 2. Configure Cloud Credentials
 
 ### AWS
+
 ```bash
 # Option 1: AWS CLI configuration
 aws configure
@@ -49,6 +50,7 @@ export AWS_REGION="us-east-1"
 ```
 
 ### Azure
+
 ```bash
 # Login with CLI
 az login
@@ -56,6 +58,7 @@ az account set --subscription "Your Subscription Name"
 ```
 
 ### GCP
+
 ```bash
 # Login with CLI
 gcloud auth login
@@ -96,18 +99,21 @@ terraform apply tfplan
 ## 4. Connect to Kubernetes
 
 ### AWS EKS
+
 ```bash
 aws eks update-kubeconfig --name tf-portfolio-dev --region us-east-1
 kubectl get nodes
 ```
 
 ### Azure AKS
+
 ```bash
 az aks get-credentials --resource-group tf-portfolio-dev-rg --name tf-portfolio-dev
 kubectl get nodes
 ```
 
 ### GCP GKE
+
 ```bash
 gcloud container clusters get-credentials tf-portfolio-dev --zone us-central1-a
 kubectl get nodes
