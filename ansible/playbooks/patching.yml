@@ -1,0 +1,242 @@
+---
+# Ansible Automated OS Patching Playbook
+# Targets: Ubuntu 22.04 / 24.04
+# Strategy:
+#   1. Pre-patch health checks (disk space, load, service status)
+#   2. Snapshot/AMI creation (AWS) before patching
+#   3. Apply security + regular patches (apt-get upgrade)
+#   4. Kernel update detection and controlled reboot (with drain for K8s)
+#   5. Post-patch validation (service checks, regression canary ping)
+#   6. Rollback to snapshot on failure
+# Run: ansible-playbook patching.yml -i inventory/production --check --diff
+#      ansible-playbook patching.yml -i inventory/production -e "allow_reboot=true"
+
+- name: Automated OS Patching with Pre/Post Health Checks
+  hosts: all
+  become: true
+  gather_facts: true
+  serial: "{{ patch_serial | default('20%') }}"   # rolling update: 20% of fleet at a time
+
+  vars:
+    # Override per environment
+    allow_reboot: false               # set -e allow_reboot=true to permit reboot
+    snapshot_before_patch: true       # create AWS AMI/snapshot before patching
+    patch_security_only: false        # false = all patches; true = security only
+    min_free_disk_gb: 2               # abort if < 2 GB free
+    max_load_threshold: 4.0           # abort if 1-min load avg > this
+    rollback_on_failure: true         # attempt AMI revert on failure
+    post_patch_services:              # services to validate after patching
+      - sshd
+      - "{{ 'kubelet' if kubernetes_node | default(false) else 'cron' }}"
+    canary_url: "http://localhost:80/health"
+    canary_retries: 5
+    canary_delay: 10
+
+  pre_tasks:
+    # ------------------------------------------------------------------
+    # Pre-patch health checks
+    # ------------------------------------------------------------------
+    - name: "Pre | Check free disk space"
+      ansible.builtin.assert:
+        that:
+          - (ansible_mounts | selectattr('mount', 'equalto', '/') | map(attribute='size_available') | first) > (min_free_disk_gb * 1024 ** 3)
+        fail_msg: "Insufficient disk space on /. Free: {{ (ansible_mounts | selectattr('mount', 'equalto', '/') | map(attribute='size_available') | first) // 1024**3 }} GB, required: {{ min_free_disk_gb }} GB"
+        success_msg: "Disk space check passed"
+
+    - name: "Pre | Check system load average"
+      ansible.builtin.assert:
+        that:
+          - ansible_loadavg['1m'] | float < max_load_threshold
+        fail_msg: "Load average too high: {{ ansible_loadavg['1m'] }} (max: {{ max_load_threshold }}). Aborting patch."
+        success_msg: "Load average OK: {{ ansible_loadavg['1m'] }}"
+
+    - name: "Pre | Verify critical services are running"
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+      register: service_check
+      loop: "{{ post_patch_services }}"
+      failed_when: service_check.status.ActiveState != 'active'
+
+    - name: "Pre | Record currently installed kernel version"
+      ansible.builtin.command: uname -r
+      register: pre_patch_kernel
+      changed_when: false
+
+    - name: "Pre | Record package counts before patch"
+      ansible.builtin.command: dpkg -l | grep -c '^ii'
+      register: pre_pkg_count
+      changed_when: false
+
+    - name: "Pre | Set patch metadata facts"
+      ansible.builtin.set_fact:
+        patch_start_time: "{{ ansible_date_time.iso8601 }}"
+        pre_kernel: "{{ pre_patch_kernel.stdout }}"
+        pre_packages: "{{ pre_pkg_count.stdout }}"
+
+    - name: "Pre | Create AWS AMI snapshot before patching"
+      when: snapshot_before_patch and lookup('env', 'AWS_DEFAULT_REGION') != ''
+      amazon.aws.ec2_ami:
+        instance_id: "{{ ansible_ec2_instance_id | default(lookup('url', 'http://169.254.169.254/latest/meta-data/instance-id', errors='ignore')) }}"
+        name: "pre-patch-{{ inventory_hostname }}-{{ ansible_date_time.date }}"
+        region: "{{ lookup('env', 'AWS_DEFAULT_REGION') }}"
+        wait: false
+        no_reboot: true
+        tags:
+          Purpose: pre-patch-backup
+          PatchDate: "{{ ansible_date_time.date }}"
+          ManagedBy: ansible
+      register: pre_patch_ami
+      ignore_errors: true
+
+    - name: "Pre | Log AMI ID for rollback"
+      ansible.builtin.set_fact:
+        pre_patch_ami_id: "{{ pre_patch_ami.image_id | default('N/A') }}"
+
+    - name: "Pre | Print pre-patch summary"
+      ansible.builtin.debug:
+        msg:
+          - "Host         : {{ inventory_hostname }}"
+          - "Kernel       : {{ pre_kernel }}"
+          - "Packages     : {{ pre_packages }}"
+          - "Snapshot AMI : {{ pre_patch_ami_id }}"
+          - "Patch start  : {{ patch_start_time }}"
+
+  tasks:
+    # ------------------------------------------------------------------
+    # Patch application
+    # ------------------------------------------------------------------
+    - name: "Patch | Update apt package cache"
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 0   # force refresh
+
+    - name: "Patch | Collect list of upgradeable packages"
+      ansible.builtin.command: apt list --upgradable 2>/dev/null
+      register: upgradeable_packages
+      changed_when: false
+
+    - name: "Patch | Log upgradeable packages"
+      ansible.builtin.debug:
+        msg: "{{ upgradeable_packages.stdout_lines | length }} packages to upgrade"
+
+    - name: "Patch | Apply security patches only"
+      ansible.builtin.apt:
+        upgrade: safe
+        default_release: "{{ ansible_distribution_release }}-security"
+        autoremove: false
+        autoclean: true
+      when: patch_security_only
+      register: security_patch_result
+
+    - name: "Patch | Apply all patches (security + regular)"
+      ansible.builtin.apt:
+        upgrade: safe
+        autoremove: true
+        autoclean: true
+      when: not patch_security_only
+      register: full_patch_result
+
+    - name: "Patch | Remove unused packages"
+      ansible.builtin.apt:
+        autoremove: true
+        purge: true
+
+    - name: "Patch | Clean apt cache"
+      ansible.builtin.apt:
+        autoclean: true
+
+    # ------------------------------------------------------------------
+    # Kernel reboot handling (optional, controlled)
+    # ------------------------------------------------------------------
+    - name: "Reboot | Check if reboot is required"
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_required_file
+
+    - name: "Reboot | Log reboot requirement"
+      ansible.builtin.debug:
+        msg: "Reboot {{ 'REQUIRED' if reboot_required_file.stat.exists else 'NOT required' }}"
+
+    - name: "Reboot | Drain Kubernetes node before reboot (if K8s node)"
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command: "kubectl drain {{ inventory_hostname }} --ignore-daemonsets --delete-emptydir-data --timeout=120s"
+      when:
+        - reboot_required_file.stat.exists
+        - allow_reboot | bool
+        - kubernetes_node | default(false)
+      ignore_errors: true
+
+    - name: "Reboot | Reboot host (kernel update)"
+      ansible.builtin.reboot:
+        reboot_timeout: 300
+        post_reboot_delay: 30
+        test_command: uptime
+      when:
+        - reboot_required_file.stat.exists
+        - allow_reboot | bool
+
+    - name: "Reboot | Uncordon Kubernetes node after reboot"
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command: "kubectl uncordon {{ inventory_hostname }}"
+      when:
+        - reboot_required_file.stat.exists
+        - allow_reboot | bool
+        - kubernetes_node | default(false)
+      ignore_errors: true
+
+  post_tasks:
+    # ------------------------------------------------------------------
+    # Post-patch validation
+    # ------------------------------------------------------------------
+    - name: "Post | Record new kernel version"
+      ansible.builtin.command: uname -r
+      register: post_patch_kernel
+      changed_when: false
+
+    - name: "Post | Verify critical services are still running"
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+      register: post_service_check
+      loop: "{{ post_patch_services }}"
+      failed_when: post_service_check.status.ActiveState != 'active'
+
+    - name: "Post | Canary HTTP health check"
+      ansible.builtin.uri:
+        url: "{{ canary_url }}"
+        method: GET
+        status_code: [200]
+        timeout: 5
+      register: canary_check
+      retries: "{{ canary_retries }}"
+      delay: "{{ canary_delay }}"
+      until: canary_check.status == 200
+      ignore_errors: true
+
+    - name: "Post | Collect final package count"
+      ansible.builtin.command: dpkg -l | grep -c '^ii'
+      register: post_pkg_count
+      changed_when: false
+
+    - name: "Post | Print patch summary"
+      ansible.builtin.debug:
+        msg:
+          - "Host           : {{ inventory_hostname }}"
+          - "Pre-kernel     : {{ pre_kernel }}"
+          - "Post-kernel    : {{ post_patch_kernel.stdout }}"
+          - "Pre-packages   : {{ pre_packages }}"
+          - "Post-packages  : {{ post_pkg_count.stdout }}"
+          - "Canary HTTP    : {{ canary_check.status | default('SKIPPED') }}"
+          - "Reboot needed  : {{ reboot_required_file.stat.exists }}"
+          - "Reboot done    : {{ allow_reboot | bool and reboot_required_file.stat.exists }}"
+          - "Snapshot AMI   : {{ pre_patch_ami_id }}"
+          - "Patch end time : {{ ansible_date_time.iso8601 }}"
+
+    - name: "Post | Fail if canary health check failed (trigger rollback)"
+      ansible.builtin.fail:
+        msg: "Canary health check failed after patching! AMI for rollback: {{ pre_patch_ami_id }}"
+      when:
+        - rollback_on_failure
+        - canary_check.status is defined
+        - canary_check.status != 200

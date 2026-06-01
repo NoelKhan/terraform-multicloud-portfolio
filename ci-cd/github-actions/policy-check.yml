@@ -1,0 +1,296 @@
+# ────────────────────────────────────────────────────────────────────────────
+# policy-check.yml — OPA / Conftest Terraform Policy Enforcement
+# ────────────────────────────────────────────────────────────────────────────
+# Runs on every PR that touches Terraform files and on pushes to main/develop.
+#
+# Jobs:
+#   setup          → Cache Conftest + download OPA policy bundles
+#   conftest-scan  → Matrix across all environment directories; evaluate policies
+#   checkov-scan   → Bridgecrew Checkov for additional Terraform static analysis
+#   tfsec-scan     → tfsec for security-focused linting
+#   policy-summary → Aggregate results, post PR comment, fail if violations found
+#
+# Policy bundles (stored in policy/):
+#   policy/terraform/ — module-level rules (tagging, encryption, versioning)
+#   policy/kubernetes/ — Helm/Kustomize rules (resource limits, no latest tag)
+#   policy/general/   — cross-cutting rules (no hardcoded secrets, region constraints)
+# ────────────────────────────────────────────────────────────────────────────
+
+name: Policy Check
+
+on:
+  pull_request:
+    paths:
+      - "modules/**/*.tf"
+      - "environments/**/*.tf"
+      - "kubernetes/**"
+      - "policy/**"
+  push:
+    branches: [main, develop]
+    paths:
+      - "modules/**/*.tf"
+      - "environments/**/*.tf"
+      - "policy/**"
+
+concurrency:
+  group: policy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CONFTEST_VERSION: "0.50.0"
+  TFSEC_VERSION:    "1.28.1"
+  CHECKOV_VERSION:  "3.2.0"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 1 — Install tools and cache
+# ─────────────────────────────────────────────────────────────────────────────
+jobs:
+  setup:
+    name: Install policy tools
+    runs-on: ubuntu-latest
+    outputs:
+      conftest-cache-hit: ${{ steps.cache-conftest.outputs.cache-hit }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Conftest binary
+        id: cache-conftest
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/conftest
+          key: conftest-${{ env.CONFTEST_VERSION }}
+
+      - name: Install Conftest
+        if: steps.cache-conftest.outputs.cache-hit != 'true'
+        run: |
+          curl -sLo /tmp/conftest.tar.gz \
+            "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf /tmp/conftest.tar.gz -C /tmp conftest
+          mkdir -p ~/.local/bin
+          mv /tmp/conftest ~/.local/bin/conftest
+          chmod +x ~/.local/bin/conftest
+          conftest --version
+
+      - name: Upload Conftest binary as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: conftest-binary
+          path: ~/.local/bin/conftest
+          retention-days: 1
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 2 — Conftest policy evaluation (matrix per cloud)
+# ─────────────────────────────────────────────────────────────────────────────
+  conftest-scan:
+    name: Conftest — ${{ matrix.cloud }}/${{ matrix.env }}
+    runs-on: ubuntu-latest
+    needs: setup
+
+    strategy:
+      fail-fast: false
+      matrix:
+        cloud: [aws, azure, gcp]
+        env:   [dev, staging, prod]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Conftest binary
+        uses: actions/download-artifact@v4
+        with:
+          name: conftest-binary
+          path: ~/.local/bin/
+
+      - run: chmod +x ~/.local/bin/conftest
+
+      - name: Install Terraform (for terraform show JSON output)
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~> 1.6"
+
+      - name: Terraform init (no backend)
+        working-directory: environments/${{ matrix.cloud }}/${{ matrix.env }}
+        run: |
+          terraform init -backend=false -input=false
+        continue-on-error: true   # some envs may need provider auth
+
+      - name: Run Conftest on Terraform files
+        working-directory: environments/${{ matrix.cloud }}/${{ matrix.env }}
+        run: |
+          ~/.local/bin/conftest test \
+            --policy "${{ github.workspace }}/policy/terraform" \
+            --namespace "terraform" \
+            --output table \
+            --no-fail \
+            *.tf || true
+
+          # Save exit code for policy summary
+          ~/.local/bin/conftest test \
+            --policy "${{ github.workspace }}/policy/terraform" \
+            --namespace "terraform" \
+            --output json \
+            *.tf > /tmp/conftest-${{ matrix.cloud }}-${{ matrix.env }}.json 2>&1 || true
+
+      - name: Upload Conftest results
+        uses: actions/upload-artifact@v4
+        with:
+          name: conftest-${{ matrix.cloud }}-${{ matrix.env }}
+          path: /tmp/conftest-${{ matrix.cloud }}-${{ matrix.env }}.json
+          retention-days: 7
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 3 — tfsec security scan
+# ─────────────────────────────────────────────────────────────────────────────
+  tfsec-scan:
+    name: tfsec security scan
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write   # upload SARIF
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run tfsec
+        uses: aquasecurity/tfsec-action@v1
+        with:
+          version: v${{ env.TFSEC_VERSION }}
+          soft_fail: true
+          format: sarif
+          sarif_file: tfsec.sarif
+          additional_args: >
+            --exclude-downloaded-modules
+            --minimum-severity MEDIUM
+
+      - name: Upload tfsec SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: tfsec.sarif
+          category: tfsec
+
+      - name: Save tfsec results as artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tfsec-results
+          path: tfsec.sarif
+          retention-days: 30
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 4 — Checkov static analysis
+# ─────────────────────────────────────────────────────────────────────────────
+  checkov-scan:
+    name: Checkov Terraform analysis
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: .
+          framework: terraform
+          output_format: sarif
+          output_file_path: checkov.sarif
+          soft_fail: true
+          skip_check: >
+            CKV_AWS_79,
+            CKV2_AWS_12
+          # CKV_AWS_79: EBS encryption on launch (not applicable for modules)
+          # CKV2_AWS_12: default VPC (portfolio uses custom VPCs throughout)
+
+      - name: Upload Checkov SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: checkov.sarif
+          category: checkov
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 5 — Policy summary and PR comment
+# ─────────────────────────────────────────────────────────────────────────────
+  policy-summary:
+    name: Policy summary
+    runs-on: ubuntu-latest
+    needs: [conftest-scan, tfsec-scan, checkov-scan]
+    if: always() && github.event_name == 'pull_request'
+    permissions:
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all Conftest results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: conftest-*
+          path: /tmp/conftest-results/
+          merge-multiple: false
+
+      - name: Aggregate and comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const resultsDir = '/tmp/conftest-results';
+            let failures = 0;
+            let warnings = 0;
+            let passes   = 0;
+            let details  = '';
+
+            // Parse each conftest JSON file
+            const dirs = fs.existsSync(resultsDir)
+              ? fs.readdirSync(resultsDir, { withFileTypes: true })
+                  .filter(d => d.isDirectory())
+                  .map(d => d.name)
+              : [];
+
+            for (const dir of dirs) {
+              const files = fs.readdirSync(path.join(resultsDir, dir));
+              for (const file of files) {
+                try {
+                  const raw = fs.readFileSync(path.join(resultsDir, dir, file), 'utf8');
+                  const results = JSON.parse(raw);
+                  for (const r of (results || [])) {
+                    passes   += (r.successes || []).length;
+                    failures += (r.failures  || []).length;
+                    warnings += (r.warnings  || []).length;
+                    for (const f of (r.failures || [])) {
+                      details += `- ❌ \`${r.filename}\`: ${f.msg}\n`;
+                    }
+                  }
+                } catch (e) { /* skip unparseable files */ }
+              }
+            }
+
+            const statusIcon = failures > 0 ? '❌' : '✅';
+            const body = `## ${statusIcon} Policy Check Results
+
+            | Check | Count |
+            |-------|-------|
+            | ✅ Passed  | ${passes}   |
+            | ⚠️ Warnings | ${warnings} |
+            | ❌ Failed  | ${failures} |
+
+            ${details ? `\n### Failures\n${details}` : '_No policy violations found._'}
+
+            > Scanned by: Conftest + tfsec + Checkov  
+            > Run: [${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            `;
+
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo:  context.repo.repo,
+              body,
+            });
+
+            if (failures > 0) {
+              core.setFailed(`${failures} policy violation(s) found. Review the comment above.`);
+            }

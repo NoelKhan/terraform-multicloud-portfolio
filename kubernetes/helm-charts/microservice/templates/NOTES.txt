@@ -1,0 +1,34 @@
+1. Get the application URL:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  https://{{ $host.host }}
+{{- end }}
+{{- else if contains "NodePort" .Values.service.type }}
+  export NODE_PORT=$(kubectl get --namespace {{ .Release.Namespace }} -o jsonpath="{.spec.ports[0].nodePort}" services {{ include "microservice.fullname" . }})
+  export NODE_IP=$(kubectl get nodes --namespace {{ .Release.Namespace }} -o jsonpath="{.items[0].status.addresses[0].address}")
+  echo http://$NODE_IP:$NODE_PORT
+{{- else if contains "LoadBalancer" .Values.service.type }}
+  NOTE: It may take a few minutes for the LoadBalancer IP to be available.
+  watch kubectl get svc --namespace {{ .Release.Namespace }} {{ include "microservice.fullname" . }}
+{{- else }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "microservice.fullname" . }} 8080:{{ .Values.service.port }}
+  Visit: http://127.0.0.1:8080
+{{- end }}
+
+2. Check rollout status:
+   kubectl rollout status deployment/{{ include "microservice.fullname" . }} -n {{ .Release.Namespace }}
+
+3. View logs:
+   kubectl logs -l app.kubernetes.io/name={{ include "microservice.name" . }} -n {{ .Release.Namespace }} --tail=50 -f
+
+4. Autoscaling:
+{{- if .Values.autoscaling.enabled }}
+   HPA is ENABLED: {{ .Values.autoscaling.minReplicas }}–{{ .Values.autoscaling.maxReplicas }} replicas
+   kubectl get hpa {{ include "microservice.fullname" . }} -n {{ .Release.Namespace }}
+{{- else }}
+   HPA is DISABLED. Fixed replicas: {{ .Values.replicaCount }}
+{{- end }}
+
+5. Verify health endpoints:
+   kubectl exec -n {{ .Release.Namespace }} deploy/{{ include "microservice.fullname" . }} -- \
+     wget -qO- http://localhost:{{ .Values.containerPort }}/health/ready

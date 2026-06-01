@@ -1,0 +1,90 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: dev
+namePrefix: dev-
+
+commonLabels:
+  environment: dev
+  managed-by: kustomize
+
+# ─────────────────────────────────────────────────────────────
+# Base resources
+# ─────────────────────────────────────────────────────────────
+resources:
+  - ../../base
+
+# ─────────────────────────────────────────────────────────────
+# Dev image — use local registry or a branch-tagged image
+# ─────────────────────────────────────────────────────────────
+images:
+  - name: myapp
+    newName: localhost:5000/myapp
+    newTag: dev-latest
+
+# ─────────────────────────────────────────────────────────────
+# Dev-specific patches
+# ─────────────────────────────────────────────────────────────
+patches:
+  # Replica count: 1 in dev (save resources)
+  - target:
+      kind: Deployment
+      name: myapp
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+
+  # Resource requests/limits: smaller in dev
+  - target:
+      kind: Deployment
+      name: myapp
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: "100m"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: "128Mi"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/cpu
+        value: "250m"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: "256Mi"
+
+  # HPA: min=1 max=3 in dev (no auto-scaling pressure)
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: myapp
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3
+
+  # PDB: allow all pods to be disrupted in dev (no HA requirement)
+  - target:
+      kind: PodDisruptionBudget
+      name: myapp
+    patch: |-
+      - op: replace
+        path: /spec/minAvailable
+        value: 0
+
+# ─────────────────────────────────────────────────────────────
+# Dev-specific config
+# ─────────────────────────────────────────────────────────────
+configMapGenerator:
+  - name: myapp-dev-config
+    literals:
+      - LOG_LEVEL=debug
+      - ENVIRONMENT=dev
+      - ENABLE_PROFILING=true
+      - ENABLE_DEBUG_ENDPOINTS=true
+      - DB_POOL_SIZE=2
+
+generatorOptions:
+  disableNameSuffixHash: true

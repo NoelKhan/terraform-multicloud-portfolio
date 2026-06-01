@@ -1,0 +1,48 @@
+{{/*
+ConfigMap(s) — rendered from .Values.configMaps map.
+Each key becomes a ConfigMap name; data is the key→value mapping.
+
+Example values.yaml:
+  configMaps:
+    app-config:
+      data:
+        APP_ENV: production
+        config.yaml: |
+          database:
+            host: localhost
+*/}}
+{{- range $name, $cm := .Values.configMaps }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "microservice.labels" $ | nindent 4 }}
+data:
+  {{- toYaml $cm.data | nindent 2 }}
+{{- end }}
+
+{{/*
+Secret(s) — rendered from .Values.secrets map.
+Values must already be base64-encoded (use `stringData` for plain text).
+
+Example values.yaml:
+  secrets:
+    app-secrets:
+      type: Opaque
+      data:
+        DB_PASSWORD: cGFzc3dvcmQ=   # base64 of "password"
+*/}}
+{{- range $name, $sec := .Values.secrets }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "microservice.labels" $ | nindent 4 }}
+type: {{ default "Opaque" $sec.type }}
+data:
+  {{- toYaml $sec.data | nindent 2 }}
+{{- end }}

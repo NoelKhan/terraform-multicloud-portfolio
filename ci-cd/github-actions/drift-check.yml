@@ -1,0 +1,213 @@
+name: Terraform Drift Detection
+
+on:
+  # Run every 6 hours to catch out-of-band changes quickly
+  schedule:
+    - cron: "0 */6 * * *"
+  # Also allow manual trigger with environment selection
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to check (dev | staging | prod | all)"
+        required: true
+        default: "all"
+        type: choice
+        options: [dev, staging, prod, all]
+      auto_remediate:
+        description: "Auto-apply if drift detected (DANGEROUS in prod)"
+        required: false
+        default: "false"
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write     # OIDC auth to AWS/Azure/GCP
+  issues: write       # open GitHub Issue on drift detected
+  pull-requests: write
+
+env:
+  TF_VERSION:       "1.8.5"
+  TF_INPUT:         "false"
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  # ============================================================
+  # Matrix: check every active environment
+  # ============================================================
+  drift-check:
+    name: "Drift check – ${{ matrix.env }} (${{ matrix.cloud }})"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false  # check all envs even if one fails
+      matrix:
+        include:
+          - env: dev
+            cloud: aws
+            tf_dir: environments/aws/dev
+            aws_role: "arn:aws:iam::${{ vars.AWS_ACCOUNT_DEV }}:role/github-actions-readonly"
+          - env: staging
+            cloud: aws
+            tf_dir: environments/aws/staging
+            aws_role: "arn:aws:iam::${{ vars.AWS_ACCOUNT_STG }}:role/github-actions-readonly"
+          - env: prod
+            cloud: aws
+            tf_dir: environments/aws/prod
+            aws_role: "arn:aws:iam::${{ vars.AWS_ACCOUNT_PROD }}:role/github-actions-readonly"
+    # Skip environments not selected in manual trigger
+    if: |
+      github.event_name == 'schedule' ||
+      inputs.environment == 'all' ||
+      inputs.environment == matrix.env
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform ${{ env.TF_VERSION }}
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      # AWS OIDC – no long-lived credentials stored in secrets
+      - name: Configure AWS credentials (OIDC)
+        if: matrix.cloud == 'aws'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ matrix.aws_role }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          role-session-name: drift-check-${{ matrix.env }}
+          role-duration-seconds: 1800
+
+      - name: Terraform Init
+        id: init
+        working-directory: ${{ matrix.tf_dir }}
+        run: terraform init -reconfigure -input=false
+
+      # terraform plan with -detailed-exitcode:
+      #   0 = no changes (no drift)
+      #   1 = error
+      #   2 = changes detected (drift!)
+      - name: Terraform Plan (drift detection)
+        id: plan
+        working-directory: ${{ matrix.tf_dir }}
+        run: |
+          set +e
+          terraform plan \
+            -detailed-exitcode \
+            -refresh=true \
+            -no-color \
+            -out=drift.tfplan \
+            2>&1 | tee plan_output.txt
+          PLAN_EXIT=$?
+          echo "plan_exit=$PLAN_EXIT" >> $GITHUB_OUTPUT
+          echo "## Terraform Plan – ${{ matrix.env }}" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          tail -100 plan_output.txt >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          # Don't fail the step here; we handle the exit code below
+          exit 0
+
+      - name: Parse drift summary
+        id: drift
+        working-directory: ${{ matrix.tf_dir }}
+        run: |
+          PLAN_EXIT=${{ steps.plan.outputs.plan_exit }}
+          if [ "$PLAN_EXIT" = "0" ]; then
+            echo "status=clean"     >> $GITHUB_OUTPUT
+            echo "has_drift=false"  >> $GITHUB_OUTPUT
+            echo "### ✅ No drift detected in ${{ matrix.env }}" >> $GITHUB_STEP_SUMMARY
+          elif [ "$PLAN_EXIT" = "2" ]; then
+            echo "status=drift"     >> $GITHUB_OUTPUT
+            echo "has_drift=true"   >> $GITHUB_OUTPUT
+            # Extract change summary
+            ADDS=$(grep -c "will be created"  plan_output.txt || echo 0)
+            CHANGES=$(grep -c "will be updated" plan_output.txt || echo 0)
+            DESTROYS=$(grep -c "will be destroyed" plan_output.txt || echo 0)
+            echo "adds=$ADDS"       >> $GITHUB_OUTPUT
+            echo "changes=$CHANGES" >> $GITHUB_OUTPUT
+            echo "destroys=$DESTROYS" >> $GITHUB_OUTPUT
+            echo "### ⚠️ DRIFT DETECTED in ${{ matrix.env }}: +${ADDS} ~${CHANGES} -${DESTROYS}" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "status=error"     >> $GITHUB_OUTPUT
+            echo "has_drift=false"  >> $GITHUB_OUTPUT
+            echo "### ❌ Plan error in ${{ matrix.env }} (exit $PLAN_EXIT)" >> $GITHUB_STEP_SUMMARY
+            exit 1
+          fi
+
+      # Auto-remediation: terraform apply if enabled AND not prod
+      - name: Auto-remediate drift (non-prod only)
+        if: |
+          steps.drift.outputs.has_drift == 'true' &&
+          inputs.auto_remediate == 'true' &&
+          matrix.env != 'prod'
+        working-directory: ${{ matrix.tf_dir }}
+        run: |
+          echo "⚡ Auto-remediating drift in ${{ matrix.env }}..."
+          terraform apply -auto-approve -input=false drift.tfplan
+          echo "### ✅ Auto-remediation applied in ${{ matrix.env }}" >> $GITHUB_STEP_SUMMARY
+
+      # Upload plan artifact for audit trail
+      - name: Upload plan artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drift-plan-${{ matrix.env }}-${{ matrix.cloud }}-${{ github.run_id }}
+          path: ${{ matrix.tf_dir }}/plan_output.txt
+          retention-days: 30
+
+  # ============================================================
+  # Aggregate: open a GitHub Issue if any environment has drift
+  # ============================================================
+  open-drift-issue:
+    name: Open drift issue
+    runs-on: ubuntu-24.04
+    needs: drift-check
+    if: |
+      always() &&
+      contains(needs.drift-check.result, 'failure') == false &&
+      github.event_name == 'schedule'
+    steps:
+      - name: Check for open drift issues
+        id: existing
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: ['infrastructure-drift'],
+              state: 'open',
+            });
+            return issues.data.length > 0 ? issues.data[0].number : null;
+
+      - name: Create drift issue
+        if: steps.existing.outputs.result == 'null'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `[Infrastructure Drift] Detected on ${new Date().toISOString().split('T')[0]}`,
+              body: [
+                '## Infrastructure Drift Detected',
+                '',
+                `A scheduled drift detection run found differences between the Terraform state and actual cloud resources.`,
+                '',
+                `**Run:** [View details](${runUrl})`,
+                `**Triggered:** ${new Date().toISOString()}`,
+                '',
+                '### Remediation Steps',
+                '1. Review the plan output in the workflow run linked above',
+                '2. Identify the root cause (manual change, auto-scaling, provider update)',
+                '3. Either apply the plan to reconcile, or update Terraform code to reflect intentional changes',
+                '4. Close this issue once drift is resolved',
+                '',
+                '### Prevention',
+                '- Enable AWS Config / Azure Policy / GCP Asset Inventory drift detection',
+                '- Use `prevent_destroy = true` for critical resources',
+                '- Enforce tag policies to catch shadow ops',
+              ].join('\n'),
+              labels: ['infrastructure-drift', 'ops', 'automated'],
+            });

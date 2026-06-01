@@ -1,0 +1,395 @@
+# ────────────────────────────────────────────────────────────────────────────
+# release.yml — Multi-cloud release pipeline
+# ────────────────────────────────────────────────────────────────────────────
+# Triggers: semantic-version git tags (v*.*.*) or manual workflow_dispatch.
+#
+# Jobs:
+#   validate        → Verify semver tag format + required secrets exist
+#   test            → Run full test suite before any release artifact is built
+#   build-push      → Build multi-arch Docker image, sign with Cosign (keyless),
+#                     generate SBOM with Syft, push to ECR + ACR + GAR
+#   github-release  → Create GitHub Release with auto-generated changelog
+#   notify          → Post Slack summary (success or failure)
+#
+# Auth: OIDC only — no long-lived credentials stored as secrets.
+# ────────────────────────────────────────────────────────────────────────────
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"          # e.g. v1.4.2
+      - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+" # e.g. v1.4.2-rc.1
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (e.g. v1.4.2)"
+        required: true
+        type: string
+      dry_run:
+        description: "Dry-run: build & sign but skip push and GitHub Release"
+        required: false
+        default: "false"
+        type: choice
+        options: ["true", "false"]
+
+# Cancel in-progress releases for the same ref (avoid duplicate pushes)
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false   # never cancel a running release
+
+env:
+  # Resolved at job level via OIDC role assumptions — not stored here
+  AWS_REGION:         us-east-1
+  AZURE_REGION:       eastus
+  GCP_PROJECT_ID:     ${{ vars.GCP_PROJECT_ID }}
+  IMAGE_NAME:         self-made-api
+  # Registries — set via repository variables (not secrets)
+  ECR_REGISTRY:       ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  ACR_REGISTRY:       ${{ vars.ACR_LOGIN_SERVER }}
+  GAR_REGISTRY:       ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPO }}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 1 — Validate
+# ─────────────────────────────────────────────────────────────────────────────
+jobs:
+  validate:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    outputs:
+      version:  ${{ steps.version.outputs.version }}
+      is_rc:    ${{ steps.version.outputs.is_rc }}
+      dry_run:  ${{ steps.version.outputs.dry_run }}
+
+    steps:
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ github.event.inputs.version }}"
+            DRY_RUN="${{ github.event.inputs.dry_run }}"
+          else
+            VERSION="${GITHUB_REF#refs/tags/}"
+            DRY_RUN="false"
+          fi
+
+          # Validate semver format
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::Version '$VERSION' does not match semver vX.Y.Z or vX.Y.Z-rc.N"
+            exit 1
+          fi
+
+          IS_RC="false"
+          [[ "$VERSION" == *"-rc."* ]] && IS_RC="true"
+
+          echo "version=${VERSION}"  >> "$GITHUB_OUTPUT"
+          echo "is_rc=${IS_RC}"      >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}"  >> "$GITHUB_OUTPUT"
+          echo "Releasing ${VERSION} (RC=${IS_RC}, dry_run=${DRY_RUN})"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 2 — Test
+# ─────────────────────────────────────────────────────────────────────────────
+  test:
+    name: Run test suite
+    runs-on: ubuntu-latest
+    needs: validate
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history for coverage diff
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run pytest with coverage
+        run: |
+          pytest \
+            --cov=. \
+            --cov-report=xml:coverage.xml \
+            --cov-fail-under=70 \
+            -q
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          file: coverage.xml
+          fail_ci_if_error: false
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 3 — Build, Sign, and Push
+# ─────────────────────────────────────────────────────────────────────────────
+  build-push:
+    name: Build / sign / push (${{ matrix.registry }})
+    runs-on: ubuntu-latest
+    needs: [validate, test]
+
+    strategy:
+      fail-fast: true
+      matrix:
+        registry: [ecr, acr, gar]
+
+    permissions:
+      id-token: write   # OIDC
+      contents: read
+      packages: write
+      attestations: write  # for SBOM attestation
+
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ── Set up QEMU + BuildKit for multi-arch builds ───────
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # ── Install Cosign (keyless signing) ───────────────────
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      # ── Install Syft (SBOM) ────────────────────────────────
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@v0
+
+      # ═══════════════════════════════════════════════════════
+      # AWS ECR — OIDC login
+      # ═══════════════════════════════════════════════════════
+      - name: Configure AWS credentials (OIDC)
+        if: matrix.registry == 'ecr'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/GitHubActionsReleaseRole
+          aws-region:     ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        if: matrix.registry == 'ecr'
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ═══════════════════════════════════════════════════════
+      # Azure ACR — OIDC login
+      # ═══════════════════════════════════════════════════════
+      - name: Azure login (OIDC)
+        if: matrix.registry == 'acr'
+        uses: azure/login@v2
+        with:
+          client-id:       ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id:       ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Login to Azure Container Registry
+        if: matrix.registry == 'acr'
+        run: az acr login --name ${{ vars.ACR_LOGIN_SERVER }}
+
+      # ═══════════════════════════════════════════════════════
+      # GCP GAR — OIDC login
+      # ═══════════════════════════════════════════════════════
+      - name: Authenticate to Google Cloud (OIDC)
+        if: matrix.registry == 'gar'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account:            ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Configure Docker for GAR
+        if: matrix.registry == 'gar'
+        run: gcloud auth configure-docker ${{ vars.GCP_REGION }}-docker.pkg.dev --quiet
+
+      # ── Resolve full image ref for this registry ───────────
+      - name: Resolve image ref
+        id: image-ref
+        run: |
+          case "${{ matrix.registry }}" in
+            ecr) REF="${ECR_REGISTRY}/${IMAGE_NAME}" ;;
+            acr) REF="${ACR_REGISTRY}/${IMAGE_NAME}"  ;;
+            gar) REF="${GAR_REGISTRY}/${IMAGE_NAME}"  ;;
+          esac
+          echo "ref=${REF}"               >> "$GITHUB_OUTPUT"
+          echo "tagged=${REF}:${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "latest=${REF}:latest"     >> "$GITHUB_OUTPUT"
+
+      # ── Build multi-arch image ─────────────────────────────
+      - name: Build and push Docker image
+        id: docker-build
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.DRY_RUN == 'false' }}
+          tags: |
+            ${{ steps.image-ref.outputs.tagged }}
+            ${{ needs.validate.outputs.is_rc == 'false' && steps.image-ref.outputs.latest || '' }}
+          cache-from: type=gha
+          cache-to:   type=gha,mode=max
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            BUILD_DATE=${{ github.event.repository.updated_at }}
+            GIT_SHA=${{ github.sha }}
+          provenance: true
+          sbom: false   # we generate SBOM via Syft separately for richer output
+
+      # ── Generate SBOM (Syft) ───────────────────────────────
+      - name: Generate SBOM
+        if: env.DRY_RUN == 'false'
+        run: |
+          syft ${{ steps.image-ref.outputs.tagged }} \
+            -o spdx-json=sbom-${{ matrix.registry }}.spdx.json
+
+      - name: Upload SBOM artifact
+        if: env.DRY_RUN == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.registry }}
+          path: sbom-${{ matrix.registry }}.spdx.json
+          retention-days: 90
+
+      # ── Sign image with Cosign (keyless / Sigstore) ────────
+      - name: Sign image with Cosign
+        if: env.DRY_RUN == 'false'
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          cosign sign --yes \
+            "${{ steps.image-ref.outputs.tagged }}@${{ steps.docker-build.outputs.digest }}"
+
+      # ── Attach SBOM attestation ────────────────────────────
+      - name: Attest SBOM
+        if: env.DRY_RUN == 'false'
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          cosign attest --yes \
+            --type spdxjson \
+            --predicate sbom-${{ matrix.registry }}.spdx.json \
+            "${{ steps.image-ref.outputs.tagged }}@${{ steps.docker-build.outputs.digest }}"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 4 — GitHub Release
+# ─────────────────────────────────────────────────────────────────────────────
+  github-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [validate, build-push]
+    if: needs.validate.outputs.dry_run == 'false'
+
+    permissions:
+      contents: write
+      pull-requests: read
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download SBOM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sbom-*
+          merge-multiple: true
+
+      - name: Generate changelog from conventional commits
+        id: changelog
+        uses: orhun/git-cliff-action@v3
+        with:
+          args: --current --strip header
+          config: cliff.toml
+        continue-on-error: true   # not fatal if cliff.toml absent
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name:   ${{ needs.validate.outputs.version }}
+          name:       "Release ${{ needs.validate.outputs.version }}"
+          prerelease: ${{ needs.validate.outputs.is_rc == 'true' }}
+          body: |
+            ## What's Changed
+
+            ${{ steps.changelog.outputs.content || '_Changelog generation skipped — add cliff.toml for automatic notes._' }}
+
+            ## Container Images
+
+            | Registry | Image |
+            |----------|-------|
+            | AWS ECR  | `${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.validate.outputs.version }}` |
+            | Azure ACR | `${{ env.ACR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.validate.outputs.version }}` |
+            | GCP GAR  | `${{ env.GAR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.validate.outputs.version }}` |
+
+            ## Verification
+
+            All images are signed with [Cosign](https://docs.sigstore.dev/cosign/overview/) (keyless).
+            Verify with:
+            ```bash
+            cosign verify \
+              --certificate-identity-regexp="https://github.com/${{ github.repository }}/*" \
+              --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+              <image-ref>
+            ```
+
+            SBOMs (SPDX JSON) are attached as release assets.
+          files: |
+            sbom-ecr.spdx.json
+            sbom-acr.spdx.json
+            sbom-gar.spdx.json
+          generate_release_notes: false
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 5 — Notify Slack
+# ─────────────────────────────────────────────────────────────────────────────
+  notify:
+    name: Notify Slack
+    runs-on: ubuntu-latest
+    needs: [validate, build-push, github-release]
+    if: always()
+
+    steps:
+      - name: Determine overall status
+        id: status
+        run: |
+          if [[ "${{ needs.build-push.result }}" == "success" && \
+                "${{ needs.github-release.result }}" =~ ^(success|skipped)$ ]]; then
+            echo "color=good"    >> "$GITHUB_OUTPUT"
+            echo "icon=:rocket:" >> "$GITHUB_OUTPUT"
+            echo "text=Release ${{ needs.validate.outputs.version }} published successfully!" >> "$GITHUB_OUTPUT"
+          else
+            echo "color=danger"  >> "$GITHUB_OUTPUT"
+            echo "icon=:x:"      >> "$GITHUB_OUTPUT"
+            echo "text=Release ${{ needs.validate.outputs.version }} FAILED — check workflow logs." >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Post Slack notification
+        uses: slackapi/slack-github-action@v1
+        with:
+          payload: |
+            {
+              "attachments": [
+                {
+                  "color": "${{ steps.status.outputs.color }}",
+                  "blocks": [
+                    {
+                      "type": "section",
+                      "text": {
+                        "type": "mrkdwn",
+                        "text": "${{ steps.status.outputs.icon }} *${{ steps.status.outputs.text }}*\n*Repo:* ${{ github.repository }}\n*Actor:* ${{ github.actor }}\n*Run:* <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View run>"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL:  ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK

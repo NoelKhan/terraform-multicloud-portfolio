@@ -1,0 +1,260 @@
+name: IaC & Container Security Scan
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    # Nightly full scan at 02:00 UTC
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write   # required for SARIF upload to GitHub Security tab
+  actions: read
+
+env:
+  TF_DIR: terraform-multicloud-portfolio
+
+jobs:
+  # ============================================================
+  # 1. Terraform Static Analysis (Checkov + tfsec)
+  # ============================================================
+  terraform-scan:
+    name: Terraform IaC Scan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.6"
+
+      # Checkov – CIS benchmark, HIPAA, SOC2, PCI-DSS policy packs
+      - name: Checkov IaC scan
+        id: checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: ${{ env.TF_DIR }}
+          framework: terraform
+          output_format: sarif
+          output_file_path: checkov-results.sarif
+          soft_fail: true   # don't block; report findings
+          quiet: true
+          check: >-
+            CKV_AWS_2,CKV_AWS_3,CKV_AWS_7,CKV_AWS_18,CKV_AWS_20,
+            CKV_AWS_23,CKV_AWS_57,CKV_AWS_66,CKV_AWS_86,CKV_AWS_92,
+            CKV_AWS_117,CKV_AWS_119,CKV_AWS_149,CKV_AWS_158,CKV_AWS_183
+
+      - name: Upload Checkov SARIF to GitHub Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: checkov-results.sarif
+          category: checkov
+
+      # tfsec – fast Go-based Terraform linter with SARIF output
+      - name: tfsec scan
+        uses: aquasecurity/tfsec-sarif-action@v0.1.4
+        with:
+          sarif_file: tfsec-results.sarif
+          working_directory: ${{ env.TF_DIR }}
+          soft_fail: true
+
+      - name: Upload tfsec SARIF to GitHub Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: tfsec-results.sarif
+          category: tfsec
+
+      # Terrascan – NIST SP 800-53 and GDPR policy checks
+      - name: Terrascan IaC scan
+        id: terrascan
+        uses: tenable/terrascan-action@main
+        with:
+          iac_type: terraform
+          iac_dir: ${{ env.TF_DIR }}
+          policy_type: aws
+          sarif_upload: true
+          non_recursive: false
+          verbose: true
+        continue-on-error: true
+
+      - name: Upload Terrascan SARIF
+        if: always() && steps.terrascan.outputs.sarif != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: terrascan.sarif
+          category: terrascan
+
+  # ============================================================
+  # 2. Container Image Scanning (Trivy)
+  # ============================================================
+  trivy-container-scan:
+    name: Container Image Scan (Trivy)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Scan the filesystem / Dockerfiles for embedded vulnerabilities
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-fs-results.sarif
+          severity: CRITICAL,HIGH
+          exit-code: 0    # non-blocking; findings reported via SARIF
+
+      - name: Upload Trivy FS SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs-results.sarif
+          category: trivy-fs
+
+      # If Dockerfiles are present, also scan with config mode
+      - name: Trivy config (Dockerfile / K8s manifest) scan
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: sarif
+          output: trivy-config-results.sarif
+          exit-code: 0
+
+      - name: Upload Trivy Config SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-config-results.sarif
+          category: trivy-config
+
+  # ============================================================
+  # 3. Python SAST (Bandit) + Dependency Audit (Safety)
+  # ============================================================
+  python-sast:
+    name: Python SAST & Dependency Audit
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install security tools
+        run: pip install bandit safety pip-audit
+
+      # Bandit SAST – OWASP Top-10 patterns for Python
+      - name: Bandit SAST
+        run: |
+          bandit -r . \
+            --exclude ./.git,./venv,./node_modules \
+            -f sarif \
+            -o bandit-results.sarif \
+            --severity-level medium \
+            --confidence-level medium || true
+
+      - name: Upload Bandit SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: bandit-results.sarif
+          category: bandit
+
+      # Safety – CVE check on installed packages
+      - name: Safety CVE check
+        run: |
+          safety check --full-report --json > safety-results.json || true
+          cat safety-results.json
+
+      # pip-audit – alternative CVE check using PyPI advisory database
+      - name: pip-audit
+        run: |
+          pip-audit --format=json --output=pip-audit-results.json || true
+
+      - name: Upload pip-audit results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pip-audit-results
+          path: pip-audit-results.json
+
+  # ============================================================
+  # 4. Snyk Dependency & Code Scan
+  # ============================================================
+  snyk-scan:
+    name: Snyk Security Scan
+    runs-on: ubuntu-24.04
+    # Only run when SNYK_TOKEN secret is configured
+    if: ${{ secrets.SNYK_TOKEN != '' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Snyk – open source dependency check
+        uses: snyk/actions/python@master
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        with:
+          args: --severity-threshold=high --sarif-file-output=snyk-results.sarif
+        continue-on-error: true
+
+      - name: Upload Snyk SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: snyk-results.sarif
+          category: snyk
+
+  # ============================================================
+  # 5. Secret Scanning (Gitleaks)
+  # ============================================================
+  secret-scan:
+    name: Secret Leak Detection (Gitleaks)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history for secret scanning
+
+      - name: Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}  # optional: Gitleaks Enterprise
+
+  # ============================================================
+  # 6. Security Summary Report
+  # ============================================================
+  security-summary:
+    name: Security Scan Summary
+    runs-on: ubuntu-24.04
+    needs: [terraform-scan, trivy-container-scan, python-sast, secret-scan]
+    if: always()
+    steps:
+      - name: Summary
+        run: |
+          echo "## Security Scan Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Scanner       | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|---------------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Checkov (IaC) | ${{ needs.terraform-scan.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| tfsec (IaC)   | ${{ needs.terraform-scan.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Trivy (image) | ${{ needs.trivy-container-scan.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Bandit (SAST) | ${{ needs.python-sast.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Gitleaks      | ${{ needs.secret-scan.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "SARIF results uploaded to the [Security tab](../../security/code-scanning)." >> $GITHUB_STEP_SUMMARY

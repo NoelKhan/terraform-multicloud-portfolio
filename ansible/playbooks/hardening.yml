@@ -1,0 +1,383 @@
+---
+# Ansible CIS Benchmark OS Hardening Playbook
+# Targets: Ubuntu 22.04 / 24.04 (systemd + systemd-resolved)
+# Controls: CIS Ubuntu Linux 22.04 LTS Benchmark v1.0.0 (Level 1 + selected Level 2)
+# Run: ansible-playbook hardening.yml -i inventory/production --check --diff
+#       ansible-playbook hardening.yml -i inventory/production
+
+- name: CIS OS Hardening
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    # Audit rules file
+    audit_rules_file: /etc/audit/rules.d/99-hardening.rules
+    # Sysctl tuning file
+    sysctl_file: /etc/sysctl.d/99-hardening.conf
+    # Allowed SSH users (override in group_vars / host_vars)
+    allowed_ssh_users: "{{ vault_allowed_ssh_users | default([]) }}"
+    # NTP servers
+    ntp_servers:
+      - 169.254.169.123  # AWS NTP (use in-region for EC2)
+      - 0.ubuntu.pool.ntp.org
+    # Minimum password age (days)
+    pass_min_days: 1
+    pass_max_days: 365
+    pass_warn_age: 7
+
+  tasks:
+    # ----------------------------------------------------------------
+    # 1. Package Management
+    # ----------------------------------------------------------------
+    - name: "1.1 | Remove legacy / unnecessary packages"
+      ansible.builtin.apt:
+        name:
+          - telnet
+          - rsh-client
+          - rsh-redone-client
+          - talk
+          - nis
+          - rpcbind
+        state: absent
+        purge: true
+
+    - name: "1.2 | Ensure package manager auto-update is enabled"
+      ansible.builtin.apt:
+        name: unattended-upgrades
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: "1.3 | Configure unattended-upgrades (security only)"
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/50unattended-upgrades
+        mode: "0644"
+        content: |
+          Unattended-Upgrade::Allowed-Origins {
+              "${distro_id}:${distro_codename}-security";
+          };
+          Unattended-Upgrade::AutoFixInterruptedDpkg "true";
+          Unattended-Upgrade::Remove-Unused-Dependencies "true";
+          Unattended-Upgrade::Automatic-Reboot "false";
+          Unattended-Upgrade::Mail "root";
+          Unattended-Upgrade::MailReport "on-change";
+
+    # ----------------------------------------------------------------
+    # 2. Filesystem & Mount Hardening
+    # ----------------------------------------------------------------
+    - name: "2.1 | Disable unused filesystems"
+      ansible.builtin.copy:
+        dest: /etc/modprobe.d/cis-hardening.conf
+        mode: "0644"
+        content: |
+          install cramfs /bin/true
+          install freevxfs /bin/true
+          install jffs2 /bin/true
+          install hfs /bin/true
+          install hfsplus /bin/true
+          install squashfs /bin/true
+          install udf /bin/true
+          install usb-storage /bin/true
+
+    - name: "2.2 | Set sticky bit on all world-writable directories"
+      ansible.builtin.shell:
+        cmd: df --local -P | awk 'NR!=1{print $6}' | xargs -I '{}' find '{}' -xdev -type d -perm -0002 2>/dev/null | xargs chmod a+t
+      changed_when: false
+
+    # ----------------------------------------------------------------
+    # 3. SSH Hardening (CIS 5.2.x)
+    # ----------------------------------------------------------------
+    - name: "3.1 | SSH – apply hardened sshd_config"
+      ansible.builtin.template:
+        src: templates/sshd_config.j2
+        dest: /etc/ssh/sshd_config
+        owner: root
+        group: root
+        mode: "0600"
+        validate: /usr/sbin/sshd -t -f %s
+      notify: Restart sshd
+
+    - name: "3.2 | SSH – disable root login"
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PermitRootLogin'
+        line: 'PermitRootLogin no'
+        state: present
+      notify: Restart sshd
+
+    - name: "3.3 | SSH – disable password authentication"
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PasswordAuthentication'
+        line: 'PasswordAuthentication no'
+        state: present
+      notify: Restart sshd
+
+    - name: "3.4 | SSH – allowed users only"
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?AllowUsers'
+        line: "AllowUsers {{ allowed_ssh_users | join(' ') }}"
+        state: present
+      when: allowed_ssh_users | length > 0
+      notify: Restart sshd
+
+    - name: "3.5 | SSH – set strict MACs and Ciphers (CIS 5.2.12-13)"
+      ansible.builtin.blockinfile:
+        path: /etc/ssh/sshd_config
+        marker: "# {mark} ANSIBLE MANAGED – CRYPTO"
+        block: |
+          KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512
+          Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
+          MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
+      notify: Restart sshd
+
+    # ----------------------------------------------------------------
+    # 4. Sysctl / Kernel Parameter Hardening
+    # ----------------------------------------------------------------
+    - name: "4.1 | Apply hardened sysctl settings"
+      ansible.builtin.copy:
+        dest: "{{ sysctl_file }}"
+        mode: "0644"
+        content: |
+          # --- Network: IPv4 hardening ---
+          net.ipv4.ip_forward = 0
+          net.ipv4.conf.all.send_redirects = 0
+          net.ipv4.conf.default.send_redirects = 0
+          net.ipv4.conf.all.accept_source_route = 0
+          net.ipv4.conf.default.accept_source_route = 0
+          net.ipv4.conf.all.accept_redirects = 0
+          net.ipv4.conf.default.accept_redirects = 0
+          net.ipv4.conf.all.secure_redirects = 0
+          net.ipv4.conf.default.secure_redirects = 0
+          net.ipv4.conf.all.log_martians = 1
+          net.ipv4.conf.default.log_martians = 1
+          net.ipv4.icmp_echo_ignore_broadcasts = 1
+          net.ipv4.icmp_ignore_bogus_error_responses = 1
+          net.ipv4.conf.all.rp_filter = 1
+          net.ipv4.conf.default.rp_filter = 1
+          net.ipv4.tcp_syncookies = 1
+          # --- Network: IPv6 (disable if not needed) ---
+          net.ipv6.conf.all.accept_ra = 0
+          net.ipv6.conf.default.accept_ra = 0
+          net.ipv6.conf.all.accept_redirects = 0
+          net.ipv6.conf.default.accept_redirects = 0
+          # --- Kernel hardening ---
+          kernel.dmesg_restrict = 1
+          kernel.randomize_va_space = 2
+          kernel.kptr_restrict = 2
+          kernel.sysrq = 0
+          kernel.core_uses_pid = 1
+          fs.suid_dumpable = 0
+          fs.protected_hardlinks = 1
+          fs.protected_symlinks = 1
+
+    - name: "4.2 | Reload sysctl"
+      ansible.builtin.command: sysctl --system
+      changed_when: false
+
+    # ----------------------------------------------------------------
+    # 5. auditd – CIS 4.x
+    # ----------------------------------------------------------------
+    - name: "5.1 | Ensure auditd is installed and enabled"
+      ansible.builtin.apt:
+        name: auditd
+        state: present
+
+    - name: "5.2 | Enable auditd service"
+      ansible.builtin.systemd:
+        name: auditd
+        enabled: true
+        state: started
+
+    - name: "5.3 | Configure audit rules (CIS 4.1.x)"
+      ansible.builtin.copy:
+        dest: "{{ audit_rules_file }}"
+        mode: "0600"
+        content: |
+          ## Delete all existing rules
+          -D
+          ## Buffer size
+          -b 8192
+          ## Failure mode 2 = panic (use 1 = printk in non-prod)
+          -f 1
+
+          ## Date/time changes (CIS 4.1.4)
+          -a always,exit -F arch=b64 -S adjtimex -S settimeofday -k time-change
+          -a always,exit -F arch=b32 -S adjtimex -S settimeofday -S stime -k time-change
+          -w /etc/localtime -p wa -k time-change
+
+          ## User/group modification (CIS 4.1.5)
+          -w /etc/group -p wa -k identity
+          -w /etc/passwd -p wa -k identity
+          -w /etc/gshadow -p wa -k identity
+          -w /etc/shadow -p wa -k identity
+          -w /etc/security/opasswd -p wa -k identity
+
+          ## Network config changes (CIS 4.1.6)
+          -a always,exit -F arch=b64 -S sethostname -S setdomainname -k system-locale
+          -w /etc/issue -p wa -k system-locale
+          -w /etc/issue.net -p wa -k system-locale
+          -w /etc/hosts -p wa -k system-locale
+          -w /etc/network -p wa -k system-locale
+
+          ## Privileged commands
+          -a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=4294967295 -k privileged
+          -a always,exit -F path=/usr/bin/su -F perm=x -F auid>=1000 -F auid!=4294967295 -k privileged
+
+          ## File permission changes (CIS 4.1.11)
+          -a always,exit -F arch=b64 -S chmod -S fchmod -S fchmodat -F auid>=1000 -F auid!=4294967295 -k perm_mod
+          -a always,exit -F arch=b64 -S chown -S fchown -S fchownat -S lchown -F auid>=1000 -F auid!=4294967295 -k perm_mod
+
+          ## Unsuccessful file access (CIS 4.1.12)
+          -a always,exit -F arch=b64 -S creat -S open -S openat -S truncate -S ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=4294967295 -k access
+          -a always,exit -F arch=b64 -S creat -S open -S openat -S truncate -S ftruncate -F exit=-EPERM  -F auid>=1000 -F auid!=4294967295 -k access
+
+          ## SSH auth key changes
+          -w /etc/ssh/sshd_config -p wa -k sshd
+
+          ## Sudo log
+          -w /var/log/sudo.log -p wa -k actions
+
+          ## Make config immutable (prevent tampering without reboot)
+          -e 2
+      notify: Restart auditd
+
+    # ----------------------------------------------------------------
+    # 6. fail2ban
+    # ----------------------------------------------------------------
+    - name: "6.1 | Install fail2ban"
+      ansible.builtin.apt:
+        name: fail2ban
+        state: present
+
+    - name: "6.2 | Configure fail2ban (SSH jail)"
+      ansible.builtin.copy:
+        dest: /etc/fail2ban/jail.d/sshd.conf
+        mode: "0644"
+        content: |
+          [sshd]
+          enabled   = true
+          port      = ssh
+          logpath   = %(sshd_log)s
+          backend   = %(sshd_backend)s
+          maxretry  = 5
+          bantime   = 3600
+          findtime  = 600
+          ignoreip  = 127.0.0.1/8 ::1
+      notify: Restart fail2ban
+
+    - name: "6.3 | Enable and start fail2ban"
+      ansible.builtin.systemd:
+        name: fail2ban
+        enabled: true
+        state: started
+
+    # ----------------------------------------------------------------
+    # 7. Password & PAM policy
+    # ----------------------------------------------------------------
+    - name: "7.1 | Set login.defs password aging controls"
+      ansible.builtin.lineinfile:
+        path: /etc/login.defs
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+        state: present
+      loop:
+        - { regexp: '^PASS_MAX_DAYS', line: "PASS_MAX_DAYS   {{ pass_max_days }}" }
+        - { regexp: '^PASS_MIN_DAYS', line: "PASS_MIN_DAYS   {{ pass_min_days }}" }
+        - { regexp: '^PASS_WARN_AGE', line: "PASS_WARN_AGE   {{ pass_warn_age }}" }
+
+    - name: "7.2 | Install libpam-pwquality"
+      ansible.builtin.apt:
+        name: libpam-pwquality
+        state: present
+
+    - name: "7.3 | Configure pwquality (complexity requirements)"
+      ansible.builtin.copy:
+        dest: /etc/security/pwquality.conf
+        mode: "0644"
+        content: |
+          minlen = 14
+          dcredit = -1
+          ucredit = -1
+          ocredit = -1
+          lcredit = -1
+          maxrepeat = 3
+          usercheck = 1
+          dictcheck = 1
+
+    # ----------------------------------------------------------------
+    # 8. Umask / Default settings
+    # ----------------------------------------------------------------
+    - name: "8.1 | Set default umask to 027"
+      ansible.builtin.lineinfile:
+        path: /etc/profile
+        regexp: '^umask'
+        line: 'umask 027'
+        state: present
+
+    - name: "8.2 | Set TMOUT to 900 seconds"
+      ansible.builtin.lineinfile:
+        path: /etc/profile
+        regexp: '^TMOUT'
+        line: 'readonly TMOUT=900; export TMOUT'
+        state: present
+
+    # ----------------------------------------------------------------
+    # 9. NTP
+    # ----------------------------------------------------------------
+    - name: "9.1 | Ensure chrony is installed (preferred over ntpd)"
+      ansible.builtin.apt:
+        name: chrony
+        state: present
+
+    - name: "9.2 | Configure chrony NTP sources"
+      ansible.builtin.template:
+        src: templates/chrony.conf.j2
+        dest: /etc/chrony/chrony.conf
+        mode: "0644"
+      notify: Restart chrony
+
+    - name: "9.3 | Enable and start chronyd"
+      ansible.builtin.systemd:
+        name: chronyd
+        enabled: true
+        state: started
+
+    # ----------------------------------------------------------------
+    # 10. Final hardening report
+    # ----------------------------------------------------------------
+    - name: "10.1 | Collect hardening facts"
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - "grep -E '^PermitRootLogin|^PasswordAuthentication' /etc/ssh/sshd_config"
+        - "sysctl kernel.randomize_va_space"
+        - "auditctl -l | wc -l"
+      register: hardening_facts
+      changed_when: false
+
+    - name: "10.2 | Print hardening summary"
+      ansible.builtin.debug:
+        msg: "{{ hardening_facts.results | map(attribute='stdout') | list }}"
+
+  handlers:
+    - name: Restart sshd
+      ansible.builtin.systemd:
+        name: sshd
+        state: restarted
+
+    - name: Restart auditd
+      ansible.builtin.service:
+        name: auditd
+        state: restarted
+
+    - name: Restart fail2ban
+      ansible.builtin.systemd:
+        name: fail2ban
+        state: restarted
+
+    - name: Restart chrony
+      ansible.builtin.systemd:
+        name: chronyd
+        state: restarted

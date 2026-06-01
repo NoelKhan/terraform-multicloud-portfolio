@@ -4,7 +4,7 @@
 # ============================================================================
 # Stage 1: Build
 # ============================================================================
-FROM golang:1.22-alpine AS builder
+FROM golang:1.23-alpine AS builder
 
 # Install security updates and build dependencies
 RUN apk update && \
@@ -48,5 +48,11 @@ EXPOSE 8080
 # Run as non-root user (UID 65534 is nobody in scratch)
 USER 65534:65534
 
-# Start the application
+# scratch has no shell/wget -- use Kubernetes liveness/readiness probes:
+#   livenessProbe:
+#     httpGet: { path: /health, port: 8080 }
+#     initialDelaySeconds: 10
+#     periodSeconds: 30
+HEALTHCHECK NONE
+
 ENTRYPOINT ["/main"]
