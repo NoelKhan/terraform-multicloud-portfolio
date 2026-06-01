@@ -116,6 +116,9 @@ def verify_tf_modules():
         # Wave-3 modules
         "modules/aws/cloudfront",
         "modules/gcp/cloud-storage",
+        # Wave-4 modules
+        "modules/aws/route53",
+        "modules/aws/iam",
     ]
     for mod in modules:
         mod_path = ROOT / mod
@@ -166,6 +169,8 @@ def verify_cicd():
         ("ci-cd/github-actions/drift-check.yml",   "GitHub Actions — Drift detection"),
         ("ci-cd/github-actions/release.yml",       "GitHub Actions — Release pipeline"),
         ("ci-cd/github-actions/policy-check.yml",  "GitHub Actions — OPA policy check"),
+        ("ci-cd/github-actions/cost-report.yml",    "GitHub Actions — Infracost cost report"),
+        ("ci-cd/github-actions/dependency-update.yml", "GitHub Actions — Dependency updates"),
         ("ci-cd/gitlab-ci/.gitlab-ci.yml",          "GitLab CI pipeline"),
     ]
     for path, label in pipelines:
@@ -211,6 +216,8 @@ def verify_analysis():
         "analysis/capacity_planning.py",
         "analysis/cost_optimization.py",
         "analysis/observability.py",
+        "analysis/network_topology.py",
+        "analysis/iam_audit.py",
     ]
     for script in scripts:
         path = ROOT / script
@@ -310,8 +317,32 @@ def verify_opa_policies():
 # ──────────────────────────────────────────────────────────────
 # 11. Scripts
 # ──────────────────────────────────────────────────────────────
+# ──────────────────────────────────────────────────────────────
+# 11. Runbooks
+# ──────────────────────────────────────────────────────────────
+def verify_docs():
+    section("11. Runbooks & Documentation")
+
+    runbooks = [
+        "docs/runbooks/incident-response.md",
+        "docs/runbooks/cluster-scaling.md",
+        "docs/runbooks/disaster-recovery.md",
+        "docs/runbooks/database-failover.md",
+    ]
+    for rb in runbooks:
+        path = ROOT / rb
+        check(f"Runbook: {rb}", path.is_file(), f"create {rb}")
+        if path.is_file():
+            lines = len(path.read_text().splitlines())
+            check(f"  {rb} ≥ 30 lines ({lines})", lines >= 30,
+                  "runbook looks like a stub")
+
+
+# ──────────────────────────────────────────────────────────────
+# 12. Utility Scripts
+# ──────────────────────────────────────────────────────────────
 def verify_scripts():
-    section("11. Utility Scripts")
+    section("12. Utility Scripts")
 
     scripts = [
         "scripts/inventory.py",
@@ -362,6 +393,7 @@ if __name__ == "__main__":
     verify_packer()
     verify_opa_policies()
     verify_scripts()
+    verify_docs()
 
     print(f"\n{'═' * 60}")
     total = PASS + FAIL

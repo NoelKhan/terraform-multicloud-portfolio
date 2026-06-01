@@ -9,6 +9,7 @@ import os
 import sys
 import subprocess
 from pathlib import Path
+from typing import Optional
 
 ROOT_DIR = Path(__file__).parent
 SCRIPTS_DIR = ROOT_DIR / "scripts"
@@ -26,7 +27,7 @@ def print_header() -> None:
     print()
 
 
-def run_script(path: Path, cwd: Path | None = None) -> None:
+def run_script(path: Path, cwd: Optional[Path] = None) -> None:
     """Run a Python or shell script, streaming output to stdout."""
     if not path.exists():
         print(f"  [ERROR] Not found: {path}")

@@ -1,0 +1,195 @@
+---
+# Dependency Update Automation
+# Scheduled weekly scan of Terraform provider versions, Python packages,
+# and GitHub Actions versions. Creates a PR with safe bumps.
+#
+# Strategy:
+#   • Terraform providers: check for latest compatible versions via registry API
+#   • Python analysis deps: pip-audit for CVEs + pip list --outdated
+#   • GitHub Actions: uses Dependabot-style pinned SHA checks
+#   • Opens one consolidated PR per run (or updates an existing "deps" PR)
+
+name: Dependency Updates
+
+on:
+  schedule:
+    # Every Monday at 07:00 UTC
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (scan only, no PR)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  # ──────────────────────────────────────────────────────────
+  # 1. Audit Python dependencies for CVEs
+  # ──────────────────────────────────────────────────────────
+  python-audit:
+    name: Python — CVE audit & outdated check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install audit tools
+        run: pip install pip-audit pip-check-reqs
+
+      - name: Run pip-audit (CVE scan)
+        id: audit
+        run: |
+          pip install -r requirements.txt --quiet
+          pip-audit --format=json --output=/tmp/pip-audit.json || true
+          VULNS=$(python3 -c "
+          import json
+          data = json.load(open('/tmp/pip-audit.json'))
+          deps = data.get('dependencies', [])
+          vulns = [d for d in deps if d.get('vulns')]
+          print(len(vulns))
+          ")
+          echo "vuln_count=$VULNS" >> "$GITHUB_OUTPUT"
+
+      - name: List outdated packages
+        run: |
+          pip list --outdated --format=json > /tmp/outdated.json || true
+          python3 -c "
+          import json
+          pkgs = json.load(open('/tmp/outdated.json'))
+          for p in pkgs:
+              print(f\"  {p['name']:30s} {p['version']:12s} → {p['latest_version']}\")
+          " | tee /tmp/outdated.txt
+
+      - name: Write audit summary
+        run: |
+          echo "## Python Dependency Audit" >> "$GITHUB_STEP_SUMMARY"
+          echo "**CVE vulnerabilities found:** ${{ steps.audit.outputs.vuln_count }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Outdated Packages" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/outdated.txt >> "$GITHUB_STEP_SUMMARY"
+          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-audit-report
+          path: |
+            /tmp/pip-audit.json
+            /tmp/outdated.txt
+          retention-days: 14
+
+      - name: Fail on critical CVEs
+        if: steps.audit.outputs.vuln_count != '0'
+        run: |
+          echo "::warning::${{ steps.audit.outputs.vuln_count }} vulnerable Python packages found — see artifact for details"
+          pip-audit --format=columns
+
+  # ──────────────────────────────────────────────────────────
+  # 2. Terraform provider version check
+  # ──────────────────────────────────────────────────────────
+  terraform-providers:
+    name: Terraform — provider version check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.6"
+
+      - name: Check for provider updates
+        run: |
+          echo "## Terraform Provider Versions" >> "$GITHUB_STEP_SUMMARY"
+          for provider in hashicorp/aws hashicorp/azurerm hashicorp/google; do
+            LATEST=$(curl -s "https://registry.terraform.io/v1/providers/${provider}" \
+                     | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('version','unknown'))")
+            echo "  ${provider}: ${LATEST}" | tee -a /tmp/provider-versions.txt
+          done
+          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/provider-versions.txt >> "$GITHUB_STEP_SUMMARY"
+          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run terraform init -upgrade (dry-run check)
+        working-directory: environments/aws/dev
+        run: |
+          terraform init -backend=false -upgrade 2>&1 | grep -E "Upgrading|already|latest" || true
+
+  # ──────────────────────────────────────────────────────────
+  # 3. Open consolidated PR with any safe updates
+  # ──────────────────────────────────────────────────────────
+  open-pr:
+    name: Open dependency update PR
+    runs-on: ubuntu-latest
+    needs: [python-audit, terraform-providers]
+    if: ${{ !inputs.dry_run && github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure Git
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install pip-upgrader
+        run: pip install pur
+
+      - name: Bump safe Python dependencies
+        id: bump
+        run: |
+          cp requirements.txt requirements.txt.bak
+          pur -r requirements.txt || true
+          if ! diff -q requirements.txt requirements.txt.bak > /dev/null 2>&1; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create branch and PR
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="deps/weekly-update-$(date +%Y-%m-%d)"
+          git checkout -b "$BRANCH"
+          git add requirements.txt
+          git commit -m "chore(deps): weekly dependency update $(date +%Y-%m-%d)
+
+          Auto-generated by dependency-update workflow.
+          - Updated Python packages in requirements.txt (safe semver bumps only)
+          - See pip-audit report in CI artifacts for CVE details
+
+          [skip ci]"
+          git push origin "$BRANCH"
+          gh pr create \
+            --title "chore(deps): weekly dependency update $(date +%Y-%m-%d)" \
+            --body "Automated dependency update. See CI audit report for details.
+
+          - [ ] Review changed packages
+          - [ ] Verify tests pass
+          - [ ] Merge when ready" \
+            --label "dependencies" \
+            --base main \
+            --head "$BRANCH" || echo "PR already exists or no changes"

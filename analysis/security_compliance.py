@@ -2423,6 +2423,501 @@ def section21_soar_automation():
     print("  → Saved security_soar.png"); plt.close()
 
 
+def section22_dlp_data_classification():
+    print("\n" + "="*60)
+    print("Section 22 – Data Loss Prevention & Data Classification")
+    print("="*60)
+    rng = np.random.RandomState(22)
+
+    # Data classification taxonomy and inventory
+    print("  Data classification taxonomy and asset inventory:")
+    tiers = [
+        ('PUBLIC',       1, '#aed581',
+         'Marketing content, public docs, OSS code',
+         'No controls required beyond integrity',
+         ['S3 public bucket', 'CDN', 'GitHub public']),
+        ('INTERNAL',     2, '#ffd54f',
+         'Internal wikis, non-sensitive configs, meeting notes',
+         'Auth required; no external sharing without review',
+         ['Confluence', 'SharePoint', 'S3 private']),
+        ('CONFIDENTIAL', 3, '#f57c00',
+         'Customer PII, business plans, source code, credentials',
+         'Encrypt at rest+transit; access logging; DLP egress rules',
+         ['RDS', 'Secrets Manager', 'S3 + SSE-KMS', 'Vault']),
+        ('RESTRICTED',   4, '#d32f2f',
+         'PHI, PCI card data, auth secrets, pentest reports',
+         'Strict MFA, PAM, audit trail, geo-restriction, legal hold',
+         ['RDS encrypted', 'HSM-backed KMS', 'dedicated VPC']),
+    ]
+    print(f"  {'Tier':>12}  {'Level':>6}  {'Examples':>45}  {'Controls summary':>40}")
+    for tier, level, colour, examples, controls, stores in tiers:
+        print(f"  {tier:>12}  {'★'*level + '☆'*(4-level):>6}  {examples[:43]:>45}  {controls[:38]:>40}")
+
+    # Sensitive data discovery (Amazon Macie + manual tagging)
+    print(f"\n  Sensitive data discovery scan results (Macie + custom classifiers):")
+    discovery = [
+        # (store, data_type, records_found, classified_pct, highest_tier, action)
+        ('S3: prod-data-lake',          'PII (email, name, DOB)',     4_820_000,  82, 'CONFIDENTIAL',
+         'Enforce SSE-KMS; audit GetObject'),
+        ('S3: logs-archive',            'IP address, user-agent',     18_400_000, 95, 'INTERNAL',
+         'Retain 90d; restrict GetObject'),
+        ('S3: ml-training-data',        'PII subset, medical codes',     340_000,  61, 'RESTRICTED',
+         'Mask PII before training; encrypt'),
+        ('RDS: customers',              'PII, payment tokens',         2_100_000, 100, 'RESTRICTED',
+         'Column-level encryption; PAM'),
+        ('RDS: analytics',              'Aggregated, no raw PII',       890_000,  98, 'INTERNAL',
+         'Read-only replica for BI tools'),
+        ('GitHub: app repos',           'Hardcoded secrets (scan)',            8,   0, 'RESTRICTED',
+         'Rotate affected creds; gitleaks'),
+        ('CloudWatch Logs',             'PII in stack traces (error logs)', 12_400,  40, 'CONFIDENTIAL',
+         'Log scrubbing middleware'),
+        ('Slack / Teams (DLP probe)',   'Shared credentials, PII snippets',    37,   0, 'RESTRICTED',
+         'DLP connector; block + alert'),
+    ]
+    print(f"  {'Store':>30}  {'Data type':>28}  {'Records':>10}  {'Clsf%':>6}  "
+          f"{'Tier':>12}  {'Action':>38}")
+    for store, dtype, records, clsf, tier, action in discovery:
+        flag = '!!' if tier == 'RESTRICTED' else ' !' if tier == 'CONFIDENTIAL' else '  '
+        print(f"  {flag} {store:>28}  {dtype[:26]:>28}  {records:>10,}  {clsf:>5}%  "
+              f"{tier:>12}  {action}")
+
+    # DLP policy coverage by egress channel
+    print(f"\n  DLP policy coverage by egress channel:")
+    egress_channels = [
+        ('Email (outbound SMTP)',      True,  True,  92, 14,
+         'Block attachments with CC/PAN; quarantine for review'),
+        ('Web upload (HTTPS POST)',    True,  False, 78, 31,
+         'SWG with SSL inspection; CASB policy'),
+        ('Cloud sync (Dropbox/GDrive)',True,  True,  88,  8,
+         'CASB blocking; allow corporate cloud only'),
+        ('USB / removable media',      True,  True,  99,  3,
+         'Endpoint DLP; block non-encrypted USB'),
+        ('Print',                      False, False, 0,   0,
+         'No DLP control — gap for offices'),
+        ('Slack / Teams',              True,  False, 65, 22,
+         'API connector; keyword + regex rules'),
+        ('Code repo push (Git)',       True,  True,  95,  6,
+         'gitleaks pre-commit + server hook'),
+        ('API egress (data export)',   False, False, 0,   0,
+         'No DLP on API response bodies — gap'),
+    ]
+    print(f"  {'Channel':>28}  {'Policy':>7}  {'Block':>6}  "
+          f"{'Coverage%':>10}  {'Incidents/mo':>13}  {'Notes':>45}")
+    for channel, has_policy, blocks, cov, incidents, notes in egress_channels:
+        p_flag = '✓' if has_policy else '✗'
+        b_flag = '✓' if blocks else '✗' if has_policy else '─'
+        print(f"  {channel:>28}  {p_flag:>7}  {b_flag:>6}  "
+              f"{cov:>9}%  {incidents:>13}  {notes}")
+
+    # DLP incident trend
+    print(f"\n  DLP incident trend (last 6 months) and top violation types:")
+    dlp_months   = ['Dec25','Jan26','Feb26','Mar26','Apr26','May26']
+    dlp_incidents= [28, 41, 35, 29, 24, 19]
+    dlp_blocked  = [19, 30, 27, 23, 20, 16]
+    print(f"  {'Month':>7}  {'Incidents':>10}  {'Blocked':>8}  {'Leaked':>7}  Bar")
+    for m, total, blocked in zip(dlp_months, dlp_incidents, dlp_blocked):
+        leaked = total - blocked
+        bar = '█' * (total // 3) + '░' * max(0, 15 - total // 3)
+        print(f"  {m:>7}  {total:>10}  {blocked:>8}  {leaked:>7}  {bar}")
+
+    print(f"\n  Top violation types (all-time):")
+    violations = [
+        ('PII in email attachment',      88, 'Finance + HR depts most common'),
+        ('Credentials in code commit',   42, 'gitleaks catches 95% pre-push'),
+        ('Large data export via web',    31, 'SWG blocks >5MB restricted files'),
+        ('Credit card number in Slack',  27, 'CASB connector blocks + notifies'),
+        ('PHI in CloudWatch log',        19, 'Middleware log-scrubbing deployed'),
+        ('Secrets in S3 public bucket',  12, 'Macie finds + Config auto-blocks'),
+    ]
+    print(f"  {'Violation type':>38}  {'Count':>6}  {'Notes':>42}")
+    for vtype, count, notes in violations:
+        bar = '█' * (count // 5)
+        print(f"  {vtype:>38}  {count:>6}  {bar}  {notes}")
+
+    # Data residency and sovereignty mapping
+    print(f"\n  Data residency and sovereignty compliance:")
+    residency = [
+        ('EU customer PII',   ['eu-west-1', 'eu-central-1'],
+         'GDPR Art.44', True,  'No cross-region replication to us-*'),
+        ('UK customer PII',   ['eu-west-2'],
+         'UK GDPR',     True,  'Post-Brexit separate controller needed'),
+        ('US federal data',   ['us-east-1', 'us-gov-west-1'],
+         'FedRAMP/ITAR', True, 'GovCloud isolated; no commercial region'),
+        ('AU health records', ['ap-southeast-2'],
+         'My Health Records', True, 'Must not leave AU; checked via SCP'),
+        ('Dev/test data',     ['us-east-1', 'us-west-2'],
+         'Internal only', False, 'Uses anonymised data — OK'),
+    ]
+    print(f"  {'Data type':>22}  {'Regions':>30}  {'Framework':>15}  "
+          f"{'Compliant':>10}  {'Notes':>40}")
+    for dtype, regions, framework, compliant, notes in residency:
+        flag = '✓' if compliant else '⚠'
+        print(f"  {flag} {dtype:>20}  {', '.join(regions):>30}  {framework:>15}  "
+              f"{'Yes' if compliant else 'Review':>10}  {notes}")
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+
+    # DLP coverage by channel
+    channel_names = [c[0][:20] for c in egress_channels]
+    coverages     = [c[3] for c in egress_channels]
+    bar_c = ['#388e3c' if v >= 85 else '#f57c00' if v >= 60 else '#d32f2f' for v in coverages]
+    axes[0].barh(channel_names[::-1], coverages[::-1], color=bar_c[::-1])
+    axes[0].axvline(85, color='#388e3c', linestyle='--', alpha=0.7, label='Target 85%')
+    axes[0].set(title="DLP Policy Coverage by Egress Channel (%)",
+                xlabel="%", xlim=(0, 110))
+    axes[0].legend(fontsize=8); axes[0].grid(axis='x')
+
+    # DLP incident trend
+    x = np.arange(len(dlp_months))
+    axes[1].bar(x, dlp_incidents, color='#f57c00', alpha=0.7, label='Total incidents')
+    axes[1].bar(x, dlp_blocked,   color='#d32f2f', alpha=0.8, label='Blocked')
+    leaked_vals = [t - b for t, b in zip(dlp_incidents, dlp_blocked)]
+    axes[1].bar(x, leaked_vals, bottom=dlp_blocked, color='#9c27b0', alpha=0.7,
+                label='Reached destination')
+    axes[1].set(title="DLP Incident Trend (last 6 months)",
+                xticks=x, xticklabels=dlp_months, ylabel="Count")
+    axes[1].legend(fontsize=8); axes[1].grid(axis='y')
+    plt.tight_layout(); plt.savefig("security_dlp.png", dpi=100)
+    print("  → Saved security_dlp.png"); plt.close()
+
+
+def section23_pentest_red_team():
+    print("\n" + "="*60)
+    print("Section 23 – Penetration Testing & Red Team: Findings, Remediation & Attack Surface")
+    print("="*60)
+    rng = np.random.RandomState(23)
+
+    # Pentest programme overview
+    print("  Penetration test programme schedule and scope:")
+    pentest_programme = [
+        ('External network pentest',        'Q4 2025', 'NCC Group',       14,
+         'Internet-facing assets, ALBs, APIs'),
+        ('Internal network pentest',        'Q4 2025', 'NCC Group',       10,
+         'Assumed foothold inside VPC'),
+        ('Web application pentest (OWASP)', 'Q3 2025', 'Bishop Fox',      10,
+         'api-gateway + auth-service + frontend'),
+        ('Cloud config review (AWS)',       'Q1 2026', 'Wiz PS',           5,
+         'IAM, S3, RDS, network config audit'),
+        ('Red team exercise',               'Q2 2026', 'Internal red team', 30,
+         'Full kill chain from phishing to data exfil'),
+        ('K8s / container pentest',         'Planned Q3 2026', 'TBD',      10,
+         'EKS cluster, RBAC, network policies'),
+        ('Social engineering assessment',   'Planned Q3 2026', 'TBD',       5,
+         'Phishing + vishing against staff'),
+    ]
+    print(f"  {'Test type':>38}  {'Date':>16}  {'Vendor':>16}  {'Days':>5}  {'Scope':>42}")
+    for test, date, vendor, days, scope in pentest_programme:
+        done = '✓' if '202' in date and 'Planned' not in date else '○'
+        print(f"  {done} {test:>36}  {date:>16}  {vendor:>16}  {days:>5}  {scope}")
+
+    # Finding severity distribution (aggregated across all completed pentests)
+    print(f"\n  Aggregated pentest findings (all completed tests):")
+    finding_dist = [
+        # (severity, external, internal, webapp, cloud, total, remediated, in_progress, accepted)
+        ('CRITICAL', 3,  5,  2,  4,  14,  11, 2, 1),
+        ('HIGH',     8, 17, 14,  9,  48,  39, 7, 2),
+        ('MEDIUM',  14, 22, 31, 18,  85,  62,18, 5),
+        ('LOW',     21, 18, 27, 14,  80,  55,19, 6),
+        ('INFO',    12,  8, 15,  7,  42,  30, 8, 4),
+    ]
+    print(f"  {'Sev':>8}  {'Ext':>5} {'Int':>5} {'Web':>5} {'Cloud':>6}  "
+          f"{'Total':>6}  {'Fixed':>6}  {'WIP':>5}  {'Accept':>7}  {'Fix%':>5}")
+    for sev, ext, int_, web, cloud, total, fixed, wip, accepted in finding_dist:
+        fix_pct = fixed / total * 100
+        bar = '█' * int(fix_pct // 10) + '░' * (10 - int(fix_pct // 10))
+        print(f"  {sev:>8}  {ext:>5} {int_:>5} {web:>5} {cloud:>6}  "
+              f"{total:>6}  {fixed:>6}  {wip:>5}  {accepted:>7}  {fix_pct:>4.0f}%  {bar}")
+
+    # Top findings by category (OWASP-aligned)
+    print(f"\n  Top finding categories (OWASP Top 10 + cloud-specific):")
+    owasp_findings = [
+        ('A01 – Broken Access Control',          12, 'CRITICAL/HIGH',
+         'IAM wildcard policies; IDOR in API'),
+        ('A02 – Cryptographic Failures',          8, 'HIGH',
+         'TLS 1.0 on legacy endpoint; weak cipher'),
+        ('A03 – Injection (SQL/NoSQL/SSRF)',       7, 'HIGH',
+         'SSRF via user-URL; 1 SQLi in legacy API'),
+        ('A04 – Insecure Design',                  5, 'MEDIUM',
+         'Missing rate-limit on auth endpoint'),
+        ('A05 – Security Misconfiguration',       22, 'MEDIUM/HIGH',
+         'S3 public, default SG rules, debug mode on'),
+        ('A06 – Vulnerable Components',           18, 'HIGH',
+         'Outdated libs with known CVEs'),
+        ('A07 – Auth Failures',                    6, 'CRITICAL',
+         'JWT algorithm confusion; weak session ID'),
+        ('A09 – Logging Failures',                 9, 'MEDIUM',
+         'Missing audit log on admin actions'),
+        ('Cloud: IAM privilege escalation',        5, 'CRITICAL',
+         'Role chaining to admin via assumed role'),
+        ('Cloud: Metadata service SSRF',           3, 'CRITICAL',
+         'IMDSv1 reachable from web tier'),
+    ]
+    print(f"  {'Category':>38}  {'Count':>6}  {'Severity':>14}  {'Representative finding':>40}")
+    for cat, count, sev, example in owasp_findings:
+        flag = '!!' if 'CRITICAL' in sev else ' !' if 'HIGH' in sev else '  '
+        print(f"  {flag} {cat:>36}  {count:>6}  {sev:>14}  {example}")
+
+    # Remediation SLA compliance
+    print(f"\n  Remediation SLA compliance by severity:")
+    sla_days = {'CRITICAL': 7, 'HIGH': 30, 'MEDIUM': 90, 'LOW': 180}
+    sla_data = [
+        ('CRITICAL', 14, 11,  3, [5,  3,  6,  9,  4,  7,  2,  8,  3,  6,  1,  4,  3, 7]),
+        ('HIGH',     48, 39,  9, [12,28,15,45,22,31,10,38,18,25, 7,42,20,33,16,29,11,36,
+                                   8,44,19,27,14,32,9,38,21,26,12,30,17,35,13,28,10,41,23,24,
+                                   6,40,22,30,18,36,11,43,20]),
+        ('MEDIUM',   85, 62, 23, [rng.randint(10,100) for _ in range(62)]),
+        ('LOW',      80, 55, 25, [rng.randint(20,200) for _ in range(55)]),
+    ]
+    print(f"  {'Severity':>9}  {'SLA':>5}  {'Total':>6}  {'Fixed':>6}  "
+          f"{'Within SLA':>11}  {'Avg days':>9}  {'Compliance%':>12}")
+    for sev, total, fixed, open_count, days_list in sla_data:
+        within = sum(1 for d in days_list if d <= sla_days[sev])
+        avg_days = sum(days_list) / len(days_list) if days_list else 0
+        comp_pct = within / fixed * 100 if fixed else 0
+        flag = '✓' if comp_pct >= 90 else '⚠' if comp_pct >= 70 else '✗'
+        print(f"  {flag} {sev:>7}  {sla_days[sev]:>4}d  {total:>6}  {fixed:>6}  "
+              f"{within:>11}  {avg_days:>8.1f}d  {comp_pct:>11.0f}%")
+
+    # Red team exercise summary (Q2 2026)
+    print(f"\n  Red team exercise outcomes (Q2 2026 — 30-day campaign):")
+    rt_objectives = [
+        ('Initial access via spear-phishing',   True,  2,
+         'CFO clicked weaponised PDF; macro executed'),
+        ('Establish C2 persistence',            True,  1,
+         'Cobalt Strike beacon via HTTPS; evaded EDR 4h'),
+        ('Lateral movement to prod VPC',        True,  4,
+         'Via over-permissioned EC2 role; no detection'),
+        ('Access RDS customer DB',              True,  8,
+         'Role chaining from EC2 → lambda → RDS admin'),
+        ('Exfiltrate 10k PII records',          True, 12,
+         'S3 copy to attacker bucket; triggered Macie D+3'),
+        ('Reach CI/CD pipeline',                True,  9,
+         'GitHub token in EC2 env var; injected workflow'),
+        ('Compromise cloud console (root)',      False, 0,
+         'MFA blocked; SCP prevented root key creation'),
+        ('Maintain 30-day persistence',          True, 30,
+         'Beacon active 18d before blue team detected'),
+    ]
+    print(f"  {'Objective':>46}  {'Success':>8}  {'Days':>5}  {'Finding':>45}")
+    for obj, success, days, finding in rt_objectives:
+        flag = '✗' if success else '✓'  # inverted: bad if attacker succeeded
+        print(f"  {flag} {obj:>44}  {'YES' if success else 'BLOCKED':>8}  "
+              f"{days if success else '-':>5}  {finding}")
+
+    # Attack surface trend
+    print(f"\n  External attack surface trend (internet-facing assets):")
+    asm_months = ['Dec25', 'Jan26', 'Feb26', 'Mar26', 'Apr26', 'May26']
+    open_ports  = [142, 138, 131, 127, 124, 119]
+    exposed_svc = [28,   26,  24,  22,  21,  19]
+    crit_exposures = [8,   7,   6,   5,   4,   4]
+    print(f"  {'Month':>7}  {'Open ports':>11}  {'Exposed svcs':>13}  "
+          f"{'Crit exposures':>15}  Trend")
+    for m, ports, svcs, crits in zip(asm_months, open_ports, exposed_svc, crit_exposures):
+        bar = '█' * int(ports // 10) + '░' * max(0, 15 - int(ports // 10))
+        print(f"  {m:>7}  {ports:>11}  {svcs:>13}  {crits:>15}  {bar}")
+    print(f"  Attack surface reduction: {open_ports[0]-open_ports[-1]} ports "
+          f"({(open_ports[0]-open_ports[-1])/open_ports[0]*100:.0f}%) in 6 months")
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+
+    # Finding distribution stacked bar by test type
+    test_labels = ['External', 'Internal', 'Web App', 'Cloud']
+    sev_labels  = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']
+    sev_data    = np.array([[r[1], r[2], r[3], r[4]] for r in finding_dist])
+    colours     = ['#d32f2f', '#f57c00', '#fbc02d', '#aed581', '#90caf9']
+    bottoms     = np.zeros(4)
+    for i, (sev, colour) in enumerate(zip(sev_labels, colours)):
+        axes[0].bar(test_labels, sev_data[i], bottom=bottoms,
+                    color=colour, label=sev, alpha=0.88)
+        bottoms += sev_data[i]
+    axes[0].set(title="Pentest Findings by Test Type & Severity",
+                ylabel="Finding count")
+    axes[0].legend(fontsize=8); axes[0].grid(axis='y')
+
+    # Attack surface trend
+    x = np.arange(len(asm_months))
+    ax2 = axes[1].twinx()
+    axes[1].plot(x, open_ports, 'o-', color='#1976d2', linewidth=2, label='Open ports')
+    ax2.plot(x, crit_exposures, 's--', color='#d32f2f', linewidth=2, label='Crit exposures')
+    axes[1].set(title="External Attack Surface Trend",
+                xticks=x, xticklabels=asm_months, ylabel="Open ports")
+    ax2.set_ylabel('Critical exposures', color='#d32f2f')
+    axes[1].legend(loc='upper right', fontsize=8)
+    ax2.legend(loc='center right', fontsize=8)
+    axes[1].grid()
+    plt.tight_layout(); plt.savefig("security_pentest.png", dpi=100)
+    print("  → Saved security_pentest.png"); plt.close()
+
+
+def section24_regulatory_compliance():
+    print("\n" + "="*60)
+    print("Section 24 – Regulatory Compliance Mapping: SOC 2, ISO 27001, PCI DSS 4.0, GDPR")
+    print("="*60)
+    rng = np.random.RandomState(24)
+
+    # Framework overview and applicability
+    print("  Applicable compliance frameworks and certification status:")
+    frameworks_overview = [
+        ('SOC 2 Type II',      'AICPA TSC',      True,  'Certified',     'Nov 2025',
+         'Annual renewal; continuous monitoring via Vanta'),
+        ('ISO 27001:2022',     'ISO/IEC',         False, 'In progress',   'Target Dec 2026',
+         'Gap assessment done; 34 controls outstanding'),
+        ('PCI DSS 4.0',        'PCI SSC',         True,  'Compliant',     'Mar 2026',
+         'SAQ-D; card tokenisation via Stripe; 3 open items'),
+        ('GDPR / UK GDPR',     'EU Regulation',   True,  'Compliant',     'Ongoing',
+         'DPA registered; ROPA maintained; DPO appointed'),
+        ('HIPAA',              'HHS',             False, 'N/A',           '─',
+         'No PHI processed; evaluate if health vertical added'),
+        ('FedRAMP Moderate',   'FedRAMP PMO',     False, 'Planned FY2027','Target Q2 2027',
+         'Pre-assessment; GovCloud architecture required'),
+        ('NIST CSF 2.0',       'NIST',            True,  'Self-assessed', 'Apr 2026',
+         'Tier 3 (Repeatable); roadmap to Tier 4'),
+        ('CIS Controls v8',    'CIS',             True,  'IG2 achieved',  'Jan 2026',
+         '13 IG3 controls gap; advanced implementation group'),
+    ]
+    print(f"  {'Framework':>18}  {'Body':>14}  {'Mandatory':>10}  {'Status':>14}  "
+          f"{'Date':>15}  {'Notes':>46}")
+    for fw, body, mandatory, status, date, notes in frameworks_overview:
+        m_flag = '●' if mandatory else '○'
+        s_icon = '✓' if status in ('Certified','Compliant','Self-assessed','IG2 achieved') \
+                 else '↻' if 'progress' in status or 'Planned' in status else '─'
+        print(f"  {m_flag} {fw:>16}  {body:>14}  {m_flag:>10}  {s_icon} {status:>12}  "
+              f"{date:>15}  {notes[:44]}")
+
+    # Control mapping matrix (SOC 2 / ISO 27001 / PCI DSS / GDPR)
+    print(f"\n  Security control coverage per compliance framework (% of required controls met):")
+    control_domains = [
+        ('Access Control & IAM',         92, 88, 94, 90),
+        ('Cryptography & Key Mgmt',       88, 82, 96, 85),
+        ('Network Security',              86, 84, 91, 82),
+        ('Vulnerability Management',      83, 79, 87, 78),
+        ('Incident Response',             79, 75, 82, 80),
+        ('Audit Logging & Monitoring',    91, 86, 93, 89),
+        ('Business Continuity / DR',      75, 71, 78, 72),
+        ('Supplier / Third Party Risk',   68, 64, 70, 71),
+        ('Data Classification & DLP',     72, 68, 74, 88),
+        ('Physical Security',             95, 94, 97, 93),
+        ('Security Awareness Training',   84, 80, 85, 82),
+        ('Change Management',             87, 83, 89, 84),
+    ]
+    fw_names = ['SOC2', 'ISO27001', 'PCI4.0', 'GDPR']
+    print(f"  {'Domain':>34}" + "".join(f"  {f:>9}" for f in fw_names) + "  Avg")
+    overall_avgs = [0.0] * 4
+    for domain, *fw_scores in control_domains:
+        avg = sum(fw_scores) / len(fw_scores)
+        row = f"  {domain:>34}" + "".join(f"  {s:>8}%" for s in fw_scores)
+        for i, s in enumerate(fw_scores):
+            overall_avgs[i] += s
+        print(f"{row}  {avg:>4.0f}%")
+    n = len(control_domains)
+    avg_row = "  " + " "*34 + "".join(f"  {overall_avgs[i]/n:>8.1f}%" for i in range(4))
+    print(f"  {'OVERALL AVERAGE':>34}" +
+          "".join(f"  {overall_avgs[i]/n:>8.1f}%" for i in range(4)))
+
+    # Gap analysis — outstanding items per framework
+    print(f"\n  Outstanding compliance gaps (items not yet meeting control requirements):")
+    gaps_by_fw = {
+        'SOC 2 Type II': [
+            ('CC7.2 – Anomaly detection coverage', 'MEDIUM',
+             'Extend GuardDuty to all accounts; add CloudWatch anomaly'),
+            ('CC9.2 – Vendor risk assessments', 'HIGH',
+             'Only 40% of vendors assessed; programme needs scale'),
+            ('A1.2 – Capacity planning documented', 'LOW',
+             'Auto-scaling in place but no formal capacity plan doc'),
+        ],
+        'PCI DSS 4.0': [
+            ('Req 6.4 – Web app firewall coverage', 'HIGH',
+             'WAF not on 2 internal payment APIs (not internet-facing)'),
+            ('Req 10.7 – Audit log failure alerts', 'HIGH',
+             'CloudWatch alarm exists; no automated response playbook'),
+            ('Req 12.3.2 – Annual security review', 'LOW',
+             'Review completed; formal sign-off process not documented'),
+        ],
+        'ISO 27001:2022': [
+            ('A.5.23 – Cloud service security', 'HIGH',
+             'Policy exists; supplier audit not completed for all CSPs'),
+            ('A.8.8 – Vulnerability management (formal)', 'MEDIUM',
+             'Process exists but not formally documented to ISO standard'),
+            ('A.6.8 – Information security event reporting', 'LOW',
+             'Reporting channels exist; training not yet ISO-evidenced'),
+        ],
+    }
+    for fw, gaps in gaps_by_fw.items():
+        print(f"\n  [{fw}]")
+        for control, sev, description in gaps:
+            flag = '!!' if sev == 'HIGH' else ' !'
+            print(f"    {flag} [{sev}] {control}")
+            print(f"         {description}")
+
+    # Compliance calendar
+    print(f"\n  Compliance calendar (2026):")
+    cal_events = [
+        ('Jan 2026', 'PCI DSS 4.0 SAQ-D submission',       'PCI SSC',   '✓ Completed'),
+        ('Feb 2026', 'SOC 2 Type II evidence collection',   'Vanta',     '✓ Completed'),
+        ('Mar 2026', 'SOC 2 Type II audit fieldwork',       'KPMG',      '✓ Completed'),
+        ('Apr 2026', 'NIST CSF self-assessment',            'Internal',  '✓ Completed'),
+        ('Jun 2026', 'GDPR DPA annual review',              'DPO',       '↻ In progress'),
+        ('Jul 2026', 'ISO 27001 Stage 1 audit',             'BSI',       '○ Upcoming'),
+        ('Sep 2026', 'ISO 27001 Stage 2 audit',             'BSI',       '○ Upcoming'),
+        ('Oct 2026', 'PCI DSS quarterly ASV scan',          'Trustwave', '○ Upcoming'),
+        ('Nov 2026', 'SOC 2 Type II report issued',         'KPMG',      '○ Upcoming'),
+        ('Dec 2026', 'ISO 27001 certification target',      'BSI',       '○ Target'),
+    ]
+    print(f"  {'Month':>9}  {'Event':>42}  {'Party':>12}  {'Status':>16}")
+    for month, event, party, status in cal_events:
+        print(f"  {month:>9}  {event:>42}  {party:>12}  {status:>16}")
+
+    # Evidence collection automation
+    print(f"\n  Compliance evidence automation (Vanta / AWS Audit Manager):")
+    evidence_controls = [
+        ('Access reviews completed',         'Automated', 98, 'Vanta pulls IAM Access Advisor weekly'),
+        ('Encryption at rest verified',      'Automated', 96, 'AWS Config rule + Audit Manager'),
+        ('Patch management evidence',        'Automated', 91, 'AWS Systems Manager patch baseline'),
+        ('Penetration test report uploaded', 'Manual',    100,'Annual; uploaded to Vanta vault'),
+        ('Vendor SLA reviews',               'Manual',     40,'Only tier-1 vendors tracked — gap'),
+        ('Employee security training certs', 'Automated', 88, 'Vanta pulls KnowBe4 completion'),
+        ('Incident response test evidence',  'Manual',     60,'Last tabletop Mar 2026; gap'),
+        ('Business continuity test',         'Manual',     50,'Annual DR test pending Q3 2026'),
+    ]
+    print(f"  {'Control':>38}  {'Type':>11}  {'Coverage%':>10}  {'How':>40}")
+    for ctrl, ctrl_type, cov, method in evidence_controls:
+        flag = '✓' if cov >= 90 else '⚠' if cov >= 60 else '✗'
+        print(f"  {flag} {ctrl:>36}  {ctrl_type:>11}  {cov:>9}%  {method}")
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+
+    # Control coverage heatmap (grouped bar)
+    domain_names = [d[0][:18] for d in control_domains]
+    soc2_scores  = [d[1] for d in control_domains]
+    iso_scores   = [d[2] for d in control_domains]
+    pci_scores   = [d[3] for d in control_domains]
+    gdpr_scores  = [d[4] for d in control_domains]
+    x = np.arange(len(domain_names)); w = 0.2
+    axes[0].bar(x - 1.5*w, soc2_scores, w, label='SOC2',    color='#1976d2', alpha=0.85)
+    axes[0].bar(x - 0.5*w, iso_scores,  w, label='ISO27001', color='#388e3c', alpha=0.85)
+    axes[0].bar(x + 0.5*w, pci_scores,  w, label='PCI4.0',  color='#f57c00', alpha=0.85)
+    axes[0].bar(x + 1.5*w, gdpr_scores, w, label='GDPR',    color='#9c27b0', alpha=0.85)
+    axes[0].axhline(85, color='gray', linestyle='--', alpha=0.5, label='Target 85%')
+    axes[0].set(title="Control Coverage by Domain & Framework (%)",
+                xticks=x, xticklabels=domain_names, ylabel="%", ylim=(55, 102))
+    plt.setp(axes[0].get_xticklabels(), rotation=35, ha='right', fontsize=6)
+    axes[0].legend(fontsize=7); axes[0].grid(axis='y')
+
+    # Overall framework scores radar via horizontal bar
+    fw_labels2  = ['SOC 2', 'ISO 27001', 'PCI DSS 4.0', 'GDPR']
+    fw_avgs     = [overall_avgs[i] / n for i in range(4)]
+    bar_c2 = ['#388e3c' if v >= 85 else '#f57c00' if v >= 75 else '#d32f2f' for v in fw_avgs]
+    axes[1].barh(fw_labels2, fw_avgs, color=bar_c2)
+    axes[1].axvline(85, color='gray', linestyle='--', alpha=0.6, label='Target 85%')
+    axes[1].set(title="Overall Compliance Coverage by Framework",
+                xlabel="Average control coverage (%)", xlim=(60, 100))
+    for i, v in enumerate(fw_avgs):
+        axes[1].text(v + 0.3, i, f'{v:.1f}%', va='center', fontsize=9)
+    axes[1].legend(fontsize=8); axes[1].grid(axis='x')
+    plt.tight_layout(); plt.savefig("security_compliance_mapping.png", dpi=100)
+    print("  → Saved security_compliance_mapping.png"); plt.close()
+
+
 if __name__ == "__main__":  # pragma: no cover
     print("╔══════════════════════════════════════════════════════════╗")
     print("║  Terraform Portfolio – IaC Security & Compliance         ║")
@@ -2448,6 +2943,9 @@ if __name__ == "__main__":  # pragma: no cover
     section19_cspm()
     section20_supply_chain()
     section21_soar_automation()
+    section22_dlp_data_classification()
+    section23_pentest_red_team()
+    section24_regulatory_compliance()
     print("\n" + "─"*60)
     print("Security & Compliance Summary")
     print("─"*60)
@@ -2472,4 +2970,7 @@ if __name__ == "__main__":  # pragma: no cover
     print("  CSPM:           GCP posture leads (85%); missing-tags = highest finding volume (251)")
     print("  Supply chain:   SBOM coverage 79%; legacy-batch has 210 unscanned deps at SLSA L0")
     print("  SOAR:           Auto-handles 82% of alerts; saves ~2.0 FTE/yr; FPs erode 28% of ROI")
+    print("  DLP:            API egress + print = blind spots; 41 incidents peak Jan26 → 19 May26")
+    print("  Pentest:        Red team reached DB in 8d via IAM role chain; root blocked by MFA+SCP")
+    print("  Compliance:     SOC2 certified; ISO27001 Dec26 target; PCI 4.0 compliant; 3 gaps open")
     print("─"*60)

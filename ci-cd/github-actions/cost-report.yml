@@ -1,0 +1,127 @@
+---
+# Infracost CI — Cost Estimation for Terraform PRs
+# Runs on every PR that touches Terraform files:
+#   1. Computes cost diff (base branch vs PR branch)
+#   2. Posts a detailed cost breakdown comment on the PR
+#   3. Fails CI if monthly cost increase exceeds threshold
+#   4. Uploads cost report as a workflow artifact
+
+name: Cost Estimation
+
+on:
+  pull_request:
+    paths:
+      - "**.tf"
+      - "**.tfvars"
+      - ".github/workflows/cost-report.yml"
+
+permissions:
+  contents: read
+  pull-requests: write   # required to post PR comments
+
+jobs:
+  infracost:
+    name: Infracost — Terraform cost diff
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
+      # Maximum acceptable monthly cost increase before CI fails (USD)
+      COST_INCREASE_THRESHOLD: "100"
+
+    steps:
+      # ── Checkout both branches ─────────────────────────────
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+
+      - name: Checkout base branch (for diff)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          path: base-branch
+
+      # ── Setup ──────────────────────────────────────────────
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.6"
+          terraform_wrapper: false
+
+      - name: Setup Infracost
+        uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ env.INFRACOST_API_KEY }}
+
+      # ── Cost estimation: base branch ───────────────────────
+      - name: Generate Infracost baseline (base branch)
+        run: |
+          infracost breakdown \
+            --path="base-branch/environments/aws/prod" \
+            --format=json \
+            --out-file=/tmp/infracost-base.json \
+            --no-cache
+        continue-on-error: true   # base may not have TF files
+
+      # ── Cost estimation: PR branch ─────────────────────────
+      - name: Generate Infracost estimate (PR branch)
+        run: |
+          infracost breakdown \
+            --path="environments/aws/prod" \
+            --format=json \
+            --out-file=/tmp/infracost-pr.json \
+            --no-cache
+
+      # ── Diff ───────────────────────────────────────────────
+      - name: Generate cost diff
+        run: |
+          infracost diff \
+            --path=/tmp/infracost-pr.json \
+            --compare-to=/tmp/infracost-base.json \
+            --format=json \
+            --out-file=/tmp/infracost-diff.json
+
+      - name: Generate cost diff (human-readable)
+        run: |
+          infracost diff \
+            --path=/tmp/infracost-pr.json \
+            --compare-to=/tmp/infracost-base.json \
+            --format=table \
+            | tee /tmp/infracost-diff.txt
+
+      # ── Post PR comment ────────────────────────────────────
+      - name: Post cost diff comment on PR
+        uses: infracost/actions/comment@v3
+        with:
+          path: /tmp/infracost-diff.json
+          behavior: update   # update existing comment instead of spamming
+
+      # ── Enforce cost threshold ─────────────────────────────
+      - name: Fail if cost increase exceeds threshold
+        run: |
+          MONTHLY_DIFF=$(python3 -c "
+          import json, sys
+          data = json.load(open('/tmp/infracost-diff.json'))
+          diff = float(data.get('diffTotalMonthlyCost', '0') or 0)
+          print(f'{diff:.2f}')
+          sys.exit(1 if diff > float('${{ env.COST_INCREASE_THRESHOLD }}') else 0)
+          ")
+          echo "Monthly cost diff: \$$MONTHLY_DIFF"
+
+      # ── Upload artifact ────────────────────────────────────
+      - name: Upload cost report artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: infracost-report-${{ github.event.pull_request.number }}
+          path: /tmp/infracost-diff.json
+          retention-days: 30
+
+      # ── Summary ────────────────────────────────────────────
+      - name: Write Job Summary
+        if: always()
+        run: |
+          echo "## 💰 Infracost Report" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/infracost-diff.txt >> "$GITHUB_STEP_SUMMARY"
+          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"

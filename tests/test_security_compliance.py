@@ -391,3 +391,56 @@ class TestSection21SoarAutomation:
         sc.section21_soar_automation()
         out = capsys.readouterr().out
         assert len(out) > 0
+
+
+class TestSection22DlpDataClassification:
+    def test_dlp_categories_present(self, sc, capsys):
+        sc.section22_dlp_data_classification()
+        out = capsys.readouterr().out
+        assert "DLP" in out or "Data Loss" in out or "Data Classification" in out
+
+    def test_classification_tiers_present(self, sc, capsys):
+        sc.section22_dlp_data_classification()
+        out = capsys.readouterr().out
+        for tier in ("PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"):
+            assert tier in out, f"Tier {tier} not in output"
+
+    def test_runs_without_error(self, sc, capsys):
+        sc.section22_dlp_data_classification()
+        out = capsys.readouterr().out
+        assert len(out) > 0
+
+
+class TestSection23PentestRedTeam:
+    def test_pentest_programme_present(self, sc, capsys):
+        sc.section23_pentest_red_team()
+        out = capsys.readouterr().out
+        assert "pentest" in out.lower() or "red team" in out.lower()
+
+    def test_owasp_findings_present(self, sc, capsys):
+        sc.section23_pentest_red_team()
+        out = capsys.readouterr().out
+        assert "OWASP" in out or "CRITICAL" in out or "HIGH" in out
+
+    def test_runs_without_error(self, sc, capsys):
+        sc.section23_pentest_red_team()
+        out = capsys.readouterr().out
+        assert len(out) > 0
+
+
+class TestSection24RegulatoryCompliance:
+    def test_frameworks_present(self, sc, capsys):
+        sc.section24_regulatory_compliance()
+        out = capsys.readouterr().out
+        # At least one major framework should be mentioned
+        assert any(fw in out for fw in ("SOC 2", "ISO 27001", "PCI DSS", "GDPR"))
+
+    def test_compliance_status_present(self, sc, capsys):
+        sc.section24_regulatory_compliance()
+        out = capsys.readouterr().out
+        assert "%" in out
+
+    def test_runs_without_error(self, sc, capsys):
+        sc.section24_regulatory_compliance()
+        out = capsys.readouterr().out
+        assert len(out) > 0
