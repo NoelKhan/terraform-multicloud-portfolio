@@ -41,7 +41,6 @@ credentials/
 secrets/
 
 # Docker
-.dockerignore
 
 # Kubernetes
 kubeconfig
