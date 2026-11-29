@@ -4,7 +4,7 @@
 # ============================================================================
 # Stage 1: Build
 # ============================================================================
-FROM golang:1.23-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 # Install security updates and build dependencies
 RUN apk update && \
