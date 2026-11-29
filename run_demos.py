@@ -5,7 +5,6 @@ Terraform Multi-Cloud Portfolio — Interactive Demo Runner
 Run: python run_demos.py
 """
 
-import os
 import sys
 import subprocess
 from pathlib import Path
@@ -17,7 +16,7 @@ ANALYSIS_DIR = ROOT_DIR / "analysis"
 
 
 def clear_screen() -> None:
-    os.system("cls" if os.name == "nt" else "clear")
+    print("[2J[H", end="", flush=True)  # ANSI clear screen; no shell needed
 
 
 def print_header() -> None:
@@ -112,10 +111,7 @@ def run_verify() -> None:
     print("\n  Running portfolio verification…\n")
     verify = ROOT_DIR / "verify_terraform.py"
     try:
-        result = subprocess.run(
-            [sys.executable, str(verify)],
-            cwd=str(ROOT_DIR)
-        )
+        result = subprocess.run([sys.executable, str(verify)], cwd=str(ROOT_DIR))
         if result.returncode == 0:
             print("\n  All checks passed!")
         else:
