@@ -3,6 +3,8 @@
 
 #Core dependencies
 numpy>=1.24.0
+scipy>=1.11.0              # used by the analysis scripts
+matplotlib>=3.7.0          # charts in the analysis scripts (tests import them)
 pandas>=2.0.0
 
 #Cloud SDKs
