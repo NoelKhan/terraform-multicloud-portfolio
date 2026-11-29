@@ -2,34 +2,34 @@
 #Python tools for infrastructure automation and cloud management
 
 #Core dependencies
-numpy>=1.24.0
-scipy>=1.11.0              # used by the analysis scripts
-matplotlib>=3.7.0          # charts in the analysis scripts (tests import them)
-pandas>=2.0.0
+numpy>=1.26.4
+scipy>=1.18.1              # used by the analysis scripts
+matplotlib>=3.11.2          # charts in the analysis scripts (tests import them)
+pandas>=2.3.3
 
 #Cloud SDKs
-boto3>=1.28.0 #AWS SDK
-azure-identity>=1.14.0 #Azure authentication
-azure-mgmt-compute>=30.0.0 #Azure compute
-google-cloud-compute>=1.14.0 #GCP compute
+boto3>=1.44.12 #AWS SDK
+azure-identity>=1.27.0 #Azure authentication
+azure-mgmt-compute>=30.6.0 #Azure compute
+google-cloud-compute>=1.58.0 #GCP compute
 
 #Infrastructure as Code
 python-terraform>=0.10.1 #Terraform Python wrapper
 
 #Configuration management
-ansible>=8.0.0 #Automation platform
-paramiko>=3.3.0 #SSH library
+ansible>=8.7.0 #Automation platform
+paramiko>=3.5.1 #SSH library
 
 #Utilities
-pyyaml>=6.0.1
-python-dotenv>=1.0.0
-jinja2>=3.1.0 #Template engine
+pyyaml>=6.0.4
+python-dotenv>=1.2.4
+jinja2>=3.1.6 #Template engine
 
 #Testing
-pytest>=7.4.0
+pytest>=7.4.4
 
 #Monitoring
-prometheus-client>=0.18.0
+prometheus-client>=0.26.0
 
 #Note : Install Terraform, Ansible, Packer separately:
 #- Terraform : https: //www.terraform.io/downloads
