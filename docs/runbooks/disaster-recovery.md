@@ -6,12 +6,12 @@ This runbook covers disaster recovery procedures for multi-cloud infrastructure 
 
 ## Severity Levels
 
-| Level | Description | Response Time | Example |
-|-------|-------------|---------------|---------|
-| SEV-1 | Complete outage | Immediate | Region-wide failure |
-| SEV-2 | Major degradation | 15 minutes | Primary database failure |
-| SEV-3 | Partial impact | 1 hour | Single AZ failure |
-| SEV-4 | Minor impact | 4 hours | Non-critical service down |
+| Level | Description       | Response Time | Example                   |
+| ----- | ----------------- | ------------- | ------------------------- |
+| SEV-1 | Complete outage   | Immediate     | Region-wide failure       |
+| SEV-2 | Major degradation | 15 minutes    | Primary database failure  |
+| SEV-3 | Partial impact    | 1 hour        | Single AZ failure         |
+| SEV-4 | Minor impact      | 4 hours       | Non-critical service down |
 
 ## Incident Response
 
@@ -282,12 +282,12 @@ k6 run --vus 50 --duration 5m load-test.js
 
 ## DR Testing Schedule
 
-| Test Type | Frequency | Duration | Last Run |
-|-----------|-----------|----------|----------|
-| Tabletop Exercise | Monthly | 2 hours | YYYY-MM-DD |
-| Failover Test (Non-prod) | Quarterly | 4 hours | YYYY-MM-DD |
-| Full DR Test | Annually | 8 hours | YYYY-MM-DD |
-| Backup Restore Test | Monthly | 1 hour | YYYY-MM-DD |
+| Test Type                | Frequency | Duration | Last Run   |
+| ------------------------ | --------- | -------- | ---------- |
+| Tabletop Exercise        | Monthly   | 2 hours  | YYYY-MM-DD |
+| Failover Test (Non-prod) | Quarterly | 4 hours  | YYYY-MM-DD |
+| Full DR Test             | Annually  | 8 hours  | YYYY-MM-DD |
+| Backup Restore Test      | Monthly   | 1 hour   | YYYY-MM-DD |
 
 ## Runbook Review
 
@@ -298,16 +298,16 @@ k6 run --vus 50 --duration 5m load-test.js
 
 ## Contacts
 
-| Role | Name | Contact |
-|------|------|---------|
-| Primary On-Call | [Name] | [Phone/Slack] |
-| Secondary On-Call | [Name] | [Phone/Slack] |
-| Infrastructure Lead | [Name] | [Phone/Slack] |
-| Database Admin | [Name] | [Phone/Slack] |
-| Security Team | [Team] | [Slack Channel] |
+| Role                | Name   | Contact         |
+| ------------------- | ------ | --------------- |
+| Primary On-Call     | [Name] | [Phone/Slack]   |
+| Secondary On-Call   | [Name] | [Phone/Slack]   |
+| Infrastructure Lead | [Name] | [Phone/Slack]   |
+| Database Admin      | [Name] | [Phone/Slack]   |
+| Security Team       | [Team] | [Slack Channel] |
 
 ## Related Runbooks
 
 - [Runbook: Cluster Scaling](./cluster-scaling.md)
-- [Runbook: Security Incident](./security-incident.md)
-- [Runbook: On-Call Handoff](./on-call-handoff.md)
+- Runbook: Security Incident
+- Runbook: On-Call Handoff

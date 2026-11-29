@@ -1,0 +1,40 @@
+version: 2
+
+# Monthly, one grouped PR per ecosystem for minor and patch updates.
+# Major versions usually need code changes, so they are upgraded by hand.
+
+updates:
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'monthly'
+    open-pull-requests-limit: 2
+    groups:
+      github-actions-updates:
+        patterns: ['*']
+  - package-ecosystem: 'pip'
+    directory: '/'
+    schedule:
+      interval: 'monthly'
+    open-pull-requests-limit: 2
+    groups:
+      pip-updates:
+        patterns: ['*']
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+  - package-ecosystem: 'docker'
+    directories:
+      - '/'
+      - '/docker/golang'
+      - '/docker/nodejs'
+      - '/docker/python'
+    schedule:
+      interval: 'monthly'
+    open-pull-requests-limit: 2
+    groups:
+      docker-updates:
+        patterns: ['*']
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']

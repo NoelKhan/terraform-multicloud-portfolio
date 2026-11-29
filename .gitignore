@@ -70,3 +70,6 @@ Thumbs.db
 
 # CI/CD
 .gitlab-ci-local/
+
+# Node
+node_modules/

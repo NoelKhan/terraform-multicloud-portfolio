@@ -50,7 +50,6 @@ kubectl describe hpa <hpa-name> -n <namespace>
 ```yaml
 # Example: Adjust via kubectl
 kubectl patch hpa <name> -n <namespace> --patch '{"spec":{"minReplicas":5,"maxReplicas":20}}'
-
 # Or update via Terraform/Helm values
 ```
 
@@ -284,7 +283,7 @@ groups:
           severity: warning
         annotations:
           summary: Multiple pods pending, consider scaling up
-      
+
       - alert: NodeHighUtilization
         expr: avg(rate(node_cpu_seconds_total{mode!="idle"}[5m])) by (node) > 0.85
         for: 15m
@@ -296,6 +295,6 @@ groups:
 
 ## Related Runbooks
 
-- [Runbook: Node Replacement](./node-replacement.md)
-- [Runbook: Cluster Upgrade](./cluster-upgrade.md)
-- [Runbook: Application Deployment](./application-deployment.md)
+- Runbook: Node Replacement
+- Runbook: Cluster Upgrade
+- Runbook: Application Deployment

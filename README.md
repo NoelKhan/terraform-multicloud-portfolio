@@ -168,10 +168,10 @@ terraform apply -var-file="../../environments/prod/terraform.tfvars"
 
 ## 📖 Documentation
 
-- [Architecture Decision Records](docs/adr/)
-- [Module Documentation](docs/modules/)
+- Architecture Decision Records
+- Module Documentation
 - [Runbooks](docs/runbooks/)
-- [Interview Preparation Guide](docs/INTERVIEW_GUIDE.md)
+- Interview Preparation Guide
 
 ## 🧪 Testing
 
