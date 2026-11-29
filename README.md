@@ -12,39 +12,23 @@
 
 ```
 terraform-multicloud-portfolio/
-├── modules/                    # Reusable Terraform modules
-│   ├── aws/                    # AWS-specific modules
-│   ├── azure/                  # Azure-specific modules
-│   ├── gcp/                    # GCP-specific modules
-│   └── common/                 # Cloud-agnostic modules
-├── environments/               # Environment configurations
-│   ├── dev/
-│   ├── staging/
-│   └── prod/
-├── live/                       # Live infrastructure examples
-│   ├── aws-eks-production/
-│   ├── azure-aks-production/
-│   ├── gcp-gke-production/
-│   └── multi-cloud-dr/
-├── kubernetes/                 # K8s manifests & Helm charts
-│   ├── helm-charts/
-│   ├── kustomize/
-│   └── manifests/
-├── docker/                     # Docker configurations
-│   ├── images/
-│   └── compose/
-├── ansible/                    # Ansible playbooks & roles
-│   ├── playbooks/
-│   ├── roles/
-│   └── inventory/
-├── packer/                     # AMI/Image building
-├── scripts/                    # Utility scripts
-├── ci-cd/                      # Pipeline configurations
-│   ├── github-actions/
-│   ├── gitlab-ci/
-│   └── jenkins/
-├── tests/                      # Infrastructure tests
-└── docs/                       # Documentation
+├── modules/              # Reusable Terraform modules
+│   ├── aws/              # VPC, EKS, EC2, ALB, RDS, S3, IAM, Lambda and more
+│   ├── azure/            # VNet, AKS, ACR, Key Vault, storage
+│   └── gcp/              # VPC, GKE, Cloud Run, Cloud SQL, storage, registry
+├── environments/         # dev, staging and prod for each of aws/, azure/, gcp/
+├── terraform/            # Additional root configuration
+├── kubernetes/           # Helm chart and Kustomize base + overlays
+├── k8s/                  # Plain Kubernetes manifests
+├── ansible/              # Inventory, playbooks and roles
+├── packer/               # Image builds for aws/, azure/, gcp/
+├── policy/               # Policy checks for Terraform and Kubernetes
+├── docker/               # Dockerfiles and a local development stack
+├── ci-cd/                # GitHub Actions and GitLab CI pipeline examples
+├── analysis/             # Python reports on cost, security and reliability
+├── scripts/              # Utility scripts
+├── tests/                # Infrastructure tests
+└── docs/                 # Architecture notes and runbooks
 ```
 
 ## 🎯 Key Features Demonstrated
