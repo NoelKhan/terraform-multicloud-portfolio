@@ -38,3 +38,8 @@ updates:
     ignore:
       - dependency-name: '*'
         update-types: ['version-update:semver-major']
+      # Ubuntu tags mix LTS and short-lived releases (22.04 -> 22.10): upgrade by hand.
+      - dependency-name: 'ubuntu'
+      # A new Python minor can break pinned packages: upgrade it with the code.
+      - dependency-name: 'python'
+        update-types: ['version-update:semver-minor']
