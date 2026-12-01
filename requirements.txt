@@ -8,7 +8,7 @@ matplotlib>=3.11.2          # charts in the analysis scripts (tests import them)
 pandas>=2.3.3
 
 #Cloud SDKs
-boto3>=1.44.12 #AWS SDK
+boto3>=1.44.13 #AWS SDK
 azure-identity>=1.27.0 #Azure authentication
 azure-mgmt-compute>=30.6.0 #Azure compute
 google-cloud-compute>=1.58.0 #GCP compute
